@@ -11,6 +11,10 @@
       "description": "Render a bell/tone WAV from config/tone.config.py: /tone \u00b7 /tone --set REPEAT=2 \u00b7 /tone --show \u00b7 /tone --help"
     },
     {
+      "name": "/say",
+      "description": "Synthesize a spoken phrase into ~/.pi/artifacts/audio-creator/voices: /say \"Welcome, enter your password\""
+    },
+    {
       "name": "/ask",
       "description": "One request, no chat turn: /ask \"question\". /ask --help lists the flags."
     },
@@ -59,11 +63,17 @@
     {
       "name": "save_artifact",
       "description": "File a rendered sound or other produced file into ~/.pi/artifacts and index it with a description"
+    },
+    {
+      "name": "say_phrase",
+      "description": "Synthesize a short spoken phrase (prompt/announcement) to a WAV artifact and index it; not for the agent's own replies"
     }
   ],
   "palette": "~/.pi/agent-audio-creator/audio-creator/config/tone.config.py",
   "sounds": "~/.pi/agent-audio-creator/audio-creator/sounds",
   "engine": "~/.pi/apps-scripts/make-tone-ding/make-tone-ding.py",
   "latestRun": "~/.pi/agent-audio-creator/audio-creator/sounds/cue.wav",
-  "artifacts": "~/.pi/artifacts/audio-creator/tones-and-sounds"
+  "artifacts": "~/.pi/artifacts/audio-creator/tones-and-sounds",
+  "voices": "~/.pi/artifacts/audio-creator/voices",
+  "voicePalette": "~/.pi/agent-audio-creator/audio-creator/config/voice.config.py"
 }

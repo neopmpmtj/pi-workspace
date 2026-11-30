@@ -256,7 +256,11 @@ can find is a bug, not a preference.
   three.
 - **A produced artifact** (a rendered WAV, image, video, document) → `~/.pi/artifacts/<agent>/<kind>/`
   through `/save-artifact <file> --description "one sentence"`, never left loose in a project or
-  a temp dir. The description is what makes thousands of files searchable later; the SQLite
+  a temp dir. **Filing is on the user's demand only** — "save this to artifacts" — with one
+  exception: audio-creator's `/tone` files every render itself. When the user asks for output
+  that a sibling produced (web-master research, an image-gen render, a Drive export), file it on
+  that sibling's behalf: `--agent web-master` / `--agent image-gen`, so the row lands in its
+  folder. Do not create a second registry and do not bulk-file outputs nobody asked for. The description is what makes thousands of files searchable later; the SQLite
   indexes (`<agent>/index.sqlite`, `~/.pi/artifacts/index.sqlite`) are the index you query with
   `/artifacts` instead of reading documentation. Runbook: `agent/docs/runbooks/artifacts-registry.md`.
   Ask "is this already in artifacts?" (`/artifacts --search <words>`) before regenerating.

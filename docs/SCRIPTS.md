@@ -66,7 +66,7 @@ not agent scripts.
 | Project | What it does |
 | --- | --- |
 | `file-dedupe/` | `dedupe.py` — content-hash duplicate finder (`scan`/`report`/`apply`/`verify`/`restore`/`purge`), quarantine by default, resumable SQLite index, `python3 -m unittest discover -s tests` |
-| `make-tone-ding/` | `make-tone-ding.py` + `make-tone-ding.config.py` — synthesizes bell "ding" WAV cues. Every lever is a documented constant in the config (`PITCH_KHZ`, `DURATION_MS`, `REPEAT`, `GAP_MS`, `PITCH_STEP_SEMITONES`, `PARTIALS`, `MAIN_TAU_MS`, `ATTACK_MS`, `RELEASE_MS`, `TARGET_RMS`, `LIMITER`, `KNEE`, `CEILING`, `OUTPUT`, `SAMPLE_RATE`); CLI flags override the file, built-in defaults in the script are the fallback. `make-tone-ding` (launcher) · `--pitch-khz` · `--duration` · `--repeat` · `--gap` · `--step` · `--rms` · `--out` · `--config` · `--help`. Feeds the biometric-gate enroll project's cues |
+| `make-tone-ding/` | `make-tone-ding.py` + `make-tone-ding.config.py` — synthesizes bell "ding" WAV cues. Every lever is a documented constant in the config (`PITCH_KHZ`, `DURATION_MS`, `REPEAT`, `GAP_MS`, `PITCH_STEP_SEMITONES`, `PARTIALS`, `MAIN_TAU_MS`, `ATTACK_MS`, `RELEASE_MS`, `TARGET_RMS`, `LIMITER`, `KNEE`, `CEILING`, `OUTPUT`, `DERIVED_NAME`, `SAMPLE_RATE`); CLI flags override the file, built-in defaults in the script are the fallback. `make-tone-ding` (launcher) · `--pitch-khz` · `--duration` · `--repeat` · `--gap` · `--step` · `--rms` · `--out` · `--config` · `--help`. Feeds the biometric-gate enroll project's cues |
 
 ## 4. `~/.pi/agent/skills/*/scripts` — scripted skills
 

@@ -4,7 +4,7 @@
 // Index:   ~/.pi/artifacts/<agent>/index.sqlite   (that agent's rows)
 //          ~/.pi/artifacts/index.sqlite           (every agent, merged + per-agent summary)
 //
-//   save <file> --description "..." [--agent A] [--kind K] [--copy] [--tag T]
+//   save <file> --description "..." [--agent A] [--kind K] [--copy] [--tags T]
 //   list [--agent A] [--kind K] [--search TEXT] [--limit N] [--json]
 //   agents
 //   get <id>
@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-export const KINDS = ["tones-and-sounds", "images", "videos", "documents", "other"] as const;
+export const KINDS = ["tones-and-sounds", "voices", "images", "videos", "documents", "other"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const EXT: Record<string, Kind> = {
@@ -113,8 +113,10 @@ export function probe(file: string): string {
 function probeWav(file: string): string {
   const fd = openSync(file, "r");
   try {
-    const head = Buffer.alloc(64);
-    readSync(fd, head, 0, 64, 0);
+    // ffmpeg writes LIST/fact chunks first, so the data chunk can sit well past 64 bytes.
+    const size = Math.min(statSync(file).size, 4096);
+    const head = Buffer.alloc(size);
+    readSync(fd, head, 0, size, 0);
     if (head.toString("ascii", 0, 4) !== "RIFF") throw new Error("not RIFF");
     let channels = 0, rate = 0, bits = 0, offset = 12;
     while (offset + 8 <= head.length) {
@@ -135,6 +137,34 @@ function probeWav(file: string): string {
   } finally {
     closeSync(fd);
   }
+}
+
+/** Point an existing row at the file as it is now: bytes, hash, description, tags, probe. */
+function updateRow(
+  a: DatabaseSync,
+  r: DatabaseSync,
+  id: number,
+  target: string,
+  digest: string,
+  description: string,
+  tags: string,
+  agent: string,
+): Row {
+  const now = new Date().toISOString();
+  const bytes = statSync(target).size;
+  const probeText = probe(target);
+  const cleanTags = tags.trim();
+  a.prepare(
+    "UPDATE artifacts SET bytes = ?, sha256 = ?, description = ?, tags = ?, probe = ?, created_at = ? WHERE id = ?",
+  ).run(bytes, digest, description, cleanTags, probeText, now, id);
+  r.prepare(
+    "UPDATE artifacts SET bytes = ?, sha256 = ?, description = ?, tags = ?, probe = ?, created_at = ? WHERE agent = ? AND path = ?",
+  ).run(bytes, digest, description, cleanTags, probeText, now, agent, target);
+  const total = a.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS b FROM artifacts").get() as { n: number; b: number };
+  r.prepare("UPDATE agents SET count = ?, bytes = ?, last_write = ? WHERE agent = ?").run(
+    Number(total.n), Number(total.b), now, agent,
+  );
+  return a.prepare("SELECT * FROM artifacts WHERE id = ?").get(id) as unknown as Row;
 }
 
 function openDb(file: string): DatabaseSync {
@@ -166,11 +196,12 @@ export interface SaveInput {
   kind?: Kind;
   tags?: string;
   copy?: boolean;
+  refresh?: boolean;
   root?: string;
 }
 
 export interface SaveResult {
-  status: "saved" | "registered" | "duplicate";
+  status: "saved" | "registered" | "updated" | "duplicate";
   row: Row;
   agentDb: string;
   rootDb: string;
@@ -199,16 +230,30 @@ export function save(input: SaveInput): SaveResult {
   const a = openDb(agentDb);
   const r = openDb(rootDb);
   try {
-    const existing = a
+    const byPath = a.prepare("SELECT * FROM artifacts WHERE path = ?").get(target) as unknown as Row | undefined;
+    const bySha = a
       .prepare("SELECT * FROM artifacts WHERE sha256 = ? ORDER BY id LIMIT 1")
       .get(digest) as unknown as Row | undefined;
-    if (existing) {
-      return { status: "duplicate", row: existing, agentDb, rootDb, note: "same content already filed" };
+    // --refresh re-describes/re-probes the row that already holds this content.
+    if (bySha && (!byPath || byPath.sha256 === digest) && input.refresh && byPath) {
+      const row = updateRow(a, r, byPath.id, target, digest, description, input.tags ?? "", agent);
+      return { status: "updated", row, agentDb, rootDb, note: "--refresh" };
+    }
+    // Same content already filed (same path, or under another name) -> nothing to do.
+    if (bySha && (!byPath || byPath.sha256 === digest)) {
+      return { status: "duplicate", row: bySha, agentDb, rootDb, note: "same content already filed" };
     }
 
     if (!inside) {
       if (input.copy) copyFileSync(source, target);
       else renameSync(source, target);
+    }
+
+    // A fixed output path (a palette's OUTPUT) re-rendered with new settings: the
+    // row follows the file instead of failing on the UNIQUE path.
+    if (byPath) {
+      const row = updateRow(a, r, byPath.id, target, digest, description, input.tags ?? "", agent);
+      return { status: "updated", row, agentDb, rootDb, note: "same path, new content" };
     }
 
     const now = new Date().toISOString();
@@ -304,15 +349,17 @@ export function agents(root?: string): AgentRow[] {
 function usage(): string {
   return `Artifacts registry (/tone → /save-artifact in an agent).
 
-  artifacts save <file> --description "one sentence" [--agent A] [--kind K] [--tags a,b] [--copy]
+  artifacts save <file> --description "one sentence" [--agent A] [--kind K] [--tags a,b] [--copy] [--refresh]
   artifacts list [--agent A] [--kind K] [--search TEXT] [--limit N] [--json]
   artifacts agents [--json]
   artifacts get <id> [--json]
   artifacts kinds
 
 Root: ${artifactsRoot()}   (override with PI_ARTIFACTS_DIR)
-Kinds: ${KINDS.join(", ")} — inferred from the extension unless --kind is given.
-A file already inside the tree is registered, not moved. Same content twice is skipped.`;
+Kinds: ${KINDS.join(", ")} — inferred from the extension unless --kind is given
+(a spoken prompt is a .wav too, so audio-creator passes --kind voices explicitly).
+A file already inside the tree is registered, not moved. Same content twice is skipped;
+a fixed output path re-rendered with new content updates its row instead of failing.`;
 }
 
 function human(row: Row): string {
@@ -350,10 +397,14 @@ function main(argv: string[]): number {
         kind: flag(rest, "kind") as Kind | undefined,
         tags: flag(rest, "tags"),
         copy: rest.includes("--copy"),
+        refresh: rest.includes("--refresh"),
       });
       if (json) console.log(JSON.stringify(result, null, 2));
       else if (result.status === "duplicate") console.log(`= duplicate: ${result.row.path}\n  ${result.row.description}`);
-      else console.log(`${result.status === "registered" ? "registered" : "saved"}: ${result.row.path}\n  ${human(result.row)}`);
+      else {
+        const verb = { saved: "saved", registered: "registered", updated: "updated" }[result.status] ?? result.status;
+        console.log(`${verb}: ${result.row.path}\n  ${human(result.row)}`);
+      }
       return 0;
     }
     if (command === "list") {

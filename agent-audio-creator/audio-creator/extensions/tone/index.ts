@@ -13,6 +13,7 @@
 // levers are documented in exactly one place.
 import { execFile } from "node:child_process";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
@@ -23,6 +24,10 @@ const HOME = path.resolve(import.meta.dirname, "../..");
 const ENGINE = path.join(process.env.HOME ?? "", ".pi/apps-scripts/make-tone-ding/make-tone-ding.py");
 const PALETTE = path.join(HOME, "config/tone.config.py");
 const SOUNDS = path.join(HOME, "sounds");
+// Every successful render of the palette's OUTPUT is filed here automatically.
+const REGISTRY = path.join(process.env.HOME ?? "", ".pi/agent/scripts/artifacts.ts");
+const ARTIFACTS = path.resolve(process.env.PI_ARTIFACTS_DIR ?? path.join(homedir(), ".pi", "artifacts"));
+const AGENT = "audio-creator";
 
 // Levers the palette may hold, in the order /tone --show and /tone --help list them.
 const LEVERS = [
@@ -63,6 +68,12 @@ const HELP = `Render a bell/tone cue WAV. No model turn.
 /tone --set PITCH_KHZ=3.1 --no-render  save only
 /tone --show                           print the palette with line numbers
 /tone --help                           this text
+
+Rendering to the palette's OUTPUT files the result in ~/.pi/artifacts/audio-creator/
+tones-and-sounds/ and indexes it with a description built from the render summary.
+Re-rendering the same sound is refused as a duplicate, so the index does not grow.
+A render to any other --out path is an experiment and is not filed. Use --no-save
+to render the palette without filing.
 
 One-off flags (not saved): --pitch-khz --step --duration --repeat --gap --rms --out --config
 Palette levers: ${LEVERS.join(", ")}
@@ -106,7 +117,8 @@ export default function registerTone(pi: ExtensionAPI): void {
         .filter(Boolean)
         .join("\n");
       if (result.code !== 0) return fail(pi, ctx, text || `engine exited ${result.code}`);
-      say(pi, ctx, text);
+      const receipt = parsed.noSave ? "" : await file(result.stdout);
+      say(pi, ctx, [text, receipt].filter(Boolean).join("\n"));
     },
   });
 
@@ -159,19 +171,24 @@ type Parsed =
   | { kind: "help" }
   | { kind: "show" }
   | { kind: "error"; message: string }
-  | { kind: "render"; argv: string[]; sets: [string, string][]; noRender: boolean };
+  | { kind: "render"; argv: string[]; sets: [string, string][]; noRender: boolean; noSave: boolean };
 
 function parseArgs(raw: string): Parsed {
   const tokens = raw.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
   const argv: string[] = [];
   const sets: [string, string][] = [];
   let noRender = false;
+  let noSave = false;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     if (token === "--help" || token === "-h") return { kind: "help" };
     if (token === "--show") return { kind: "show" };
     if (token === "--no-render") {
       noRender = true;
+      continue;
+    }
+    if (token === "--no-save") {
+      noSave = true;
       continue;
     }
     if (token === "--set") {
@@ -197,7 +214,7 @@ function parseArgs(raw: string): Parsed {
     }
     argv.push("--out", token); // a bare argument is the output path
   }
-  return { kind: "render", argv, sets, noRender };
+  return { kind: "render", argv, sets, noRender, noSave };
 }
 
 /** Rewrite KEY = value lines in place, keeping the trailing comment. */
@@ -224,6 +241,56 @@ async function applySets(sets: [string, string][]): Promise<string[]> {
     await writeFile(PALETTE, text, "utf8");
   }
   return done;
+}
+
+/**
+ * File a render that landed in the artifacts tree, with a description built from the
+ * engine's own summary line. Duplicates are refused by the registry, so a re-render
+ * of the same sound reports the existing row instead of adding one.
+ */
+async function file(stdout: string): Promise<string> {
+  const rendered = parseSummary(stdout);
+  if (!rendered) return "";
+  if (!rendered.path.startsWith(ARTIFACTS + path.sep)) return ""; // an experiment, not an artifact
+  const argv = [
+    REGISTRY, "save", rendered.path,
+    "--agent", AGENT,
+    "--description", rendered.description,
+    "--tags", "auto,tone",
+  ];
+  try {
+    const { stdout: out } = await run(process.execPath, ["--experimental-strip-types", ...argv], { maxBuffer: 8 * 1024 * 1024 });
+    const line = out.split("\n")[0]?.trim() ?? "";
+    if (line.startsWith("= duplicate")) return `${line} — nothing new indexed`;
+    return /^(saved|registered|updated):/.test(line) ? line : "";
+  } catch (error) {
+    const failed = error as { stderr?: string; message?: string };
+    return `[FAIL] could not file the render: ${(failed.stderr || failed.message || "").trim()}`;
+  }
+}
+
+/** Pull the numbers out of the engine's two-line receipt, and word them as a sentence. */
+function parseSummary(stdout: string): { path: string; description: string } | null {
+  const lines = stdout.trim().split("\n");
+  const head = /^(.*?):\s*([\d.]+)s\s+pitch=([\d.]+) kHz \(([\d.]+) Hz\)\s+dur=([\d.]+)ms\s+repeat=(\d+)\s+gap=([\d.]+)ms\s+step=([-+][\d.]+)st/.exec(lines[0] ?? "");
+  if (!head) return null;
+  const [, file, total, khz, hz, dur, repeat, gap, step] = head;
+  const rms = /rms=(\d+)/.exec(lines[1] ?? "")?.[1];
+  const peak = /peak=\d+ \(([-\d.]+) dBFS\)/.exec(lines[1] ?? "")?.[1];
+  const strikes = repeat === "1" ? "one ding" : `${repeat} dings`;
+  const rising = Number(step) === 0 ? "" : `, rising ${step} semitones per strike`;
+  const description = [
+    `${strikes} at ${khz} kHz`,
+    `${dur} ms each`,
+    `${gap} ms gap`,
+    `${total} s total`,
+    rising.replace(/^, /, ""),
+    rms ? `RMS ${rms}` : "",
+    peak ? `peak ${peak} dBFS` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return { path: file, description: `${description} (engine: ${hz} Hz fundamental)` };
 }
 
 async function showPalette(): Promise<string> {

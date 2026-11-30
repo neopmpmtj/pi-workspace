@@ -36,13 +36,36 @@ inventing a lever; it is the reference, not this page.
 Both paths shell out to the engine. Never write WAV bytes yourself, never hand-tune samples, and
 never create a second generator.
 
+## Spoken phrases (`/say`) — phase two
+
+`/say "Welcome, enter your password"` writes a short speech clip for an app to play back. It is
+**not** how you speak to the user: that path is `~/.pi/agent/scripts/speech/speak.sh` and this
+script deliberately does not touch it. Never route a `/say` clip through `speak.sh`, and never
+change `speak.sh` to make this work.
+
+- Engine: piper (`scripts/say.py`), voices `en_US-lessac-medium` and `pt_PT-tugão-medium`.
+  espeak is the coded fallback but espeak-ng is not installed on this laptop.
+- Levers: `config/voice.config.py` — voice, speaking rate, noise scales, loudnorm target,
+  sample rate, max characters. Every lever documented with ranges there.
+- Output: `~/.pi/artifacts/audio-creator/voices/voice-<first words>-<voice>-<rate>-<hash>.wav`
+  (22.05 kHz mono, −16 LUFS), filed automatically with kind `voices`.
+- Same phrase and settings → the same file (regeneration replaces it, the row updates);
+  a different phrase or different settings → its own file.
+
 ## Filing what you make
 
-A render that lands in the artifacts tree is not yet indexed. File it:
+`/tone` files its own render automatically: the output path is inside
+`~/.pi/artifacts/audio-creator/tones-and-sounds/`, and after a successful render the extension
+registers it with a description built from the engine summary (tags `auto,tone`). You do not need
+to file a `/tone` render by hand.
 
-`/save-artifact <path> --description "four 2.637 kHz bell dings, 300 ms each" --tags bell,ding`
-
-and look things up with `/artifacts --search bell`. The indexes are
+- Each distinct sound gets its own file, named from its settings (`cue-8x300ms-2.637kHz.wav`),
+  so nothing is overwritten and old sounds stay at hand. `DERIVED_NAME = True` in the palette.
+- Same sound again → the same file, refused as a duplicate; the index stays at one row per sound.
+- A *fixed* `OUTPUT` name (`DERIVED_NAME = False`) re-rendered with new content updates the row.
+- `--no-save` renders without filing; `--out` outside the tree is an experiment, not an artifact.
+- File anything else (a sound from a different path, an export) with
+  `/save-artifact <path> --description "…"`. Look things up with `/artifacts --search bell`. The indexes are
 `~/.pi/artifacts/audio-creator/index.sqlite` (yours) and `~/.pi/artifacts/index.sqlite` (every
 agent). Registry rules live in `~/.pi/agent/docs/runbooks/artifacts-registry.md`; the
 implementation is `~/.pi/agent/scripts/artifacts.ts` — do not write rows by hand.

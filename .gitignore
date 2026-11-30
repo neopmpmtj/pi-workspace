@@ -152,7 +152,7 @@ agent-web-master/**/tool-rates.json
 # artifacts/ is the artifact tree: thousands of media files plus live SQLite
 # indexes. It is per-host state by nature (a Telegram render lands on the VPS),
 # so only its runbook is tracked, never the data.
-artifacts/
+/artifacts/
 
 # audio-creator renders WAV cues (regenerable from config/tone.config.py) and
 # keeps a .bak of the palette and python bytecode beside the engine's import

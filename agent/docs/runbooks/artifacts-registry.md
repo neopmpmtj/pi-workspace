@@ -37,6 +37,42 @@ Rules the implementation enforces:
 - `probe` is one line of measured fact: WAV → duration/rate/channels/bit depth; other media →
   `ffprobe` codec/dimensions; anything else → `unprobed · <bytes>`.
 
+## When things get filed (standing policy, user rule 2026-11-30)
+
+- **On demand only.** Nothing is saved to the tree unless the user asks ("save this to
+  artifacts"). The one exception is **audio-creator**, whose `/tone` files every render of its
+  palette automatically.
+- **COS files on a sibling's behalf.** When the user says "save this" about output from
+  web-master, an image-gen render, a Drive export, and so on, COS runs
+  `/save-artifact <file> --agent <sibling> --description "…"` so the row lands in that
+  sibling's folder. No per-sibling command is needed for that path.
+- **audio-creator auto-save, one file per sound.** `/tone` renders into the artifacts tree under a
+  name derived from the render (`cue-8x300ms-2.637kHz.wav`; `-gap80ms`, `-step+2st`, `-rms9000`,
+  `-nolimiter` appear only when they differ from the defaults, and a name already holding
+  different bytes gets `-2`, `-3`). Nothing is overwritten, so every sound ever made stays at
+  hand. Then it is registered with a description built from the engine summary: `4 dings at 2.637 kHz, 300 ms each, 50 ms gap,
+  1.350 s total, RMS 5374, peak -0.8 dBFS (engine: 2637 Hz fundamental)`, tags `auto,tone`.
+  - Re-rendering the **same** sound is refused as a duplicate — the index does not grow.
+  - `updated:` is reserved for a *fixed* output path (a palette with `DERIVED_NAME = False`)
+    that is re-rendered with new content: the row follows the file instead of crashing on the
+    UNIQUE path or keeping a stale description.
+  - `--no-save` renders without filing (the index then describes the previous file — re-render
+    normally to restore it). `--out <path outside the tree>` is an experiment and is never filed.
+
+## Spoken phrases: kind `voices`
+
+`audio-creator` also synthesizes short speech clips for app playback (`/say "Welcome, enter your
+password"`), filed with kind `voices` in `~/.pi/artifacts/audio-creator/voices/`.
+
+- Engine `scripts/say.py` (piper; `en_US-lessac-medium`, `pt_PT-tugão-medium`), levers in
+  `config/voice.config.py` (voice, rate, noise scales, loudnorm, sample rate, char limit).
+- Name: `voice-<first words>-<voice>-<rate>-<hash>.wav` — same text and settings reuse the name
+  (the row updates), a different phrase or settings gets its own file.
+- 22.05 kHz mono, −16 LUFS. espeak is the coded fallback; `espeak-ng` is not installed on the
+  laptop, so piper is the only engine in practice.
+- **This is not the agent's speech.** `~/.pi/agent/scripts/speech/speak.sh` remains the one seam
+  for replies; `/say` never calls it and `speak.sh` was not modified when this was added.
+
 ## Implementation
 
 - Registry and CLI: `agent/scripts/artifacts.ts` (`node --experimental-strip-types`). One

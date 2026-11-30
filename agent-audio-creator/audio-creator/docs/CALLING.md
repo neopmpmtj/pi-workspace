@@ -11,6 +11,35 @@ cd ~/.pi/agent-audio-creator/audio-creator && pi-audio-creator -p "/tone"
 Renders `config/tone.config.py` to the path in its `OUTPUT` (`sounds/cue.wav`) and prints the
 engine summary. **No chat turn, no model tokens** — `/tone` is a command.
 
+## Speaking a phrase (`/say`)
+
+```bash
+cd ~/.pi/agent-audio-creator/audio-creator && pi-audio-creator -p '/say "Welcome, enter your password"'
+cd ~/.pi/agent-audio-creator/audio-creator && pi-audio-creator -p '/say --voice pt_PT-tugão-medium "Introduza a palavra-passe"'
+cd ~/.pi/agent-audio-creator/audio-creator && pi-audio-creator -p '/say --length-scale 1.3 --no-save "draft"'
+```
+
+Flags: `--voice`, `--length-scale`, `--out PATH` (exact path, not filed), `--no-save`,
+`--espeak`. The clip lands in `~/.pi/artifacts/audio-creator/voices/` and is indexed with kind
+`voices`; the receipt's last line is the registry's answer. No chat turn, no model tokens.
+
+This path is independent of `~/.pi/agent/scripts/speech/speak.sh`, which stays the seam for the
+agent's own spoken replies.
+
+## What a render does to the registry
+
+`/tone` writes a **new file per distinct sound** into the artifacts tree — `cue-8x300ms-2.637kHz.wav`,
+with `-gap80ms`, `-step+2st`, `-rms9000`, `-nolimiter` only for non-default levers — and files the
+result itself: the row lands in
+`~/.pi/artifacts/audio-creator/index.sqlite` and the root `~/.pi/artifacts/index.sqlite`, with a
+description built from the engine summary and tags `auto,tone`. The receipt's last line is the
+registry's answer:
+
+- `saved:` / `registered:` — new row
+- `updated:` — same output path, new sound; the row follows the file
+- `= duplicate: …` — identical sound already indexed; nothing added
+- no line — `--no-save`, or an `--out` path outside the artifacts tree
+
 ## Change values, then render (one call)
 
 ```bash

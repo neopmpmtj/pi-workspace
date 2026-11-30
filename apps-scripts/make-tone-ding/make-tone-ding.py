@@ -18,6 +18,7 @@ at full scale. With the shipped settings the drive lands below 1x, i.e. the
 limiter is idle.
 """
 
+import hashlib
 import importlib.util
 import math
 import struct
@@ -52,6 +53,7 @@ DEFAULTS: dict[str, object] = {
     "KNEE": 0.85,  # limiter knee, fraction of full scale
     "CEILING": 0.97,  # limiter ceiling, fraction of full scale
     "OUTPUT": "tone-fine-ding.wav",  # relative paths resolve against the cwd
+    "DERIVED_NAME": False,  # True = name each render after its settings, never overwrite
     "SAMPLE_RATE": 44100,
 }
 
@@ -64,10 +66,12 @@ FLAGS: dict[str, str] = {
     "--gap": "GAP_MS",
     "--rms": "TARGET_RMS",
     "--out": "OUTPUT",
+    "--derived-name": "DERIVED_NAME",
+    "--fixed-name": "DERIVED_NAME",
 }
 INT_KEYS = {"REPEAT", "TARGET_RMS", "SAMPLE_RATE"}
 FLOAT_KEYS = {"PITCH_KHZ", "PITCH_STEP_SEMITONES", "DURATION_MS", "GAP_MS"}
-BOOL_KEYS = {"LIMITER"}
+BOOL_KEYS = {"LIMITER", "DERIVED_NAME"}
 STR_KEYS = {"OUTPUT"}  # everything else in FLAGS parses as a number
 
 
@@ -117,10 +121,13 @@ def parse_args(argv: list[str]) -> tuple[Path | None, dict[str, object], str | N
         if name not in FLAGS:
             raise SystemExit(f"[FAIL] unknown flag {name} (known: {', '.join(sorted(FLAGS))})")
         if not sep:  # allow "--repeat 4" as well as "--repeat=4"
-            if i + 1 >= len(rest) or rest[i + 1].startswith("--"):
+            if name in ("--derived-name", "--fixed-name"):
+                value = "true" if name == "--derived-name" else "false"
+            elif i + 1 >= len(rest) or rest[i + 1].startswith("--"):
                 raise SystemExit(f"[FAIL] {name} needs a value, e.g. {name}=<value>")
-            value = rest[i + 1]
-            i += 1
+            else:
+                value = rest[i + 1]
+                i += 1
         key = FLAGS[name]
         try:
             if key in STR_KEYS:
@@ -205,6 +212,41 @@ def render(settings: dict[str, object]) -> tuple[list[int], float, float]:
     return frames, drive, pitch
 
 
+def derived_path(out: Path, frames: list[int], settings: dict[str, object]) -> Path:
+    """Name a render after its settings, so an old sound is never overwritten.
+
+    `cue-8x300ms-2.637kHz.wav`, then `-gap80ms`, `-step+4st`, `-rms9000`, `-nolimiter`
+    only when they differ from the documented defaults. If a file of that name already
+    holds different bytes (e.g. changed partials), `-2`, `-3`, ... keep both.
+    """
+    gap = float(settings["GAP_MS"])
+    step = float(settings["PITCH_STEP_SEMITONES"])
+    rms = float(settings["TARGET_RMS"])
+    stem = (
+        f"{out.stem}-{int(settings['REPEAT'])}x{float(settings['DURATION_MS']):g}ms"
+        f"-{float(settings['PITCH_KHZ']):g}kHz"
+    )
+    if gap != 50:
+        stem += f"-gap{gap:g}ms"
+    if step != 0:
+        stem += f"-step{step:+g}st"
+    if rms != 5700:
+        stem += f"-rms{rms:g}"
+    if not settings["LIMITER"]:
+        stem += "-nolimiter"
+    payload = struct.pack("<%dh" % len(frames), *frames)
+    digest = hashlib.sha256(payload).digest()
+    for suffix in [""] + [f"-{n}" for n in range(2, 100)]:
+        candidate = out.with_name(f"{stem}{suffix}.wav")
+        if not candidate.exists():
+            return candidate
+        # Skip the 44-byte PCM header this engine always writes, so this compares
+        # samples to samples (comparing whole files to a payload never matches).
+        if hashlib.sha256(candidate.read_bytes()[44:]).digest() == digest:
+            return candidate  # identical bytes: rewriting it is harmless and the index refuses a duplicate
+    raise SystemExit(f"[FAIL] too many variants of {stem}.wav in {out.parent}")
+
+
 def main() -> None:
     config_path, overrides, positional = parse_args(sys.argv[1:])
     settings = dict(DEFAULTS)
@@ -218,11 +260,14 @@ def main() -> None:
     sr = int(settings["SAMPLE_RATE"])
     frames, drive, pitch = render(settings)
     out.parent.mkdir(parents=True, exist_ok=True)  # the palette may name a folder that does not exist yet
+    if settings["DERIVED_NAME"]:
+        out = derived_path(out, frames, settings)
+    payload = struct.pack("<%dh" % len(frames), *frames)
     with wave.open(str(out), "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(sr)
-        w.writeframes(struct.pack("<%dh" % len(frames), *frames))
+        w.writeframes(payload)
     peak = max(abs(v) for v in frames)
     rms = math.sqrt(sum(v * v for v in frames) / len(frames))
     used_n = sum(

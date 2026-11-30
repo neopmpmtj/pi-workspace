@@ -127,3 +127,23 @@ test("the root index and the agent index agree", () => {
   rmSync(dir, { recursive: true, force: true });
   assert.equal(artifactsRoot().endsWith("artifacts"), true);
 });
+
+test("a fixed output path re-rendered with new content updates its row", () => {
+  const dir = root();
+  const dirTarget = path.join(dir, "audio-creator", "tones-and-sounds");
+  mkdirSync(dirTarget, { recursive: true });
+  const out = path.join(dirTarget, "cue.wav");
+
+  wav(out, 0.05);
+  const first = save({ file: out, description: "4 dings at 2.637 kHz", agent: "audio-creator", root: dir });
+  assert.equal(first.status, "registered");
+
+  wav(out, 0.20); // same path, different sound
+  const second = save({ file: out, description: "2 dings at 3.1 kHz", agent: "audio-creator", root: dir });
+  assert.equal(second.status, "updated", "not a UNIQUE-path crash, not a stale row");
+  assert.equal(second.row.id, first.row.id, "same row follows the file");
+  assert.equal(second.row.description, "2 dings at 3.1 kHz");
+  assert.notEqual(second.row.sha256, first.row.sha256);
+  assert.equal(list({ root: dir }).length, 1);
+  assert.equal(Number(agents(dir)[0].count), 1);
+});

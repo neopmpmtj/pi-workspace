@@ -25,14 +25,21 @@ Edit by hand and run `/tone`, or from another agent:
 `/tone --set PITCH_KHZ=3.1 --set REPEAT=2` (saves here, then renders).
 """
 
-# Where this agent writes. Relative paths resolve against the launch directory,
-# so keep it absolute.
+# Where this agent writes, and how the file is named. Relative paths resolve
+# against the launch directory, so keep it absolute.
 OUTPUT = "/home/pmpmt/.pi/artifacts/audio-creator/tones-and-sounds/cue.wav"
 
+# DERIVED_NAME = True names every render after its own settings instead of
+# overwriting OUTPUT: cue-8x300ms-2.637kHz.wav, plus -gap80ms / -step+4st /
+# -rms9000 / -nolimiter only when they differ from the defaults. Never lose an
+# older sound; identical bytes land on the same name and are refused as a
+# duplicate by the artifacts index.
+DERIVED_NAME = True
+
 # --- sound design -----------------------------------------------------------
-PITCH_KHZ = 2.637  # E7
+PITCH_KHZ = 5.274
 DURATION_MS = 300.0  # short ring, not a gong
-REPEAT = 4  # four strikes
+REPEAT = 3
 GAP_MS = 50.0  # 50 ms of silence so each strike is heard separately
 
 # --- level ------------------------------------------------------------------

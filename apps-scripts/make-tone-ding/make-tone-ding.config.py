@@ -115,6 +115,16 @@ CEILING = 0.97
 # command from, so an absolute path is safer for on-demand runs.
 OUTPUT = "/home/pmpmt/python/261129-biometric-access-gate/motion-detector-take-n-photos-enroll-16h00/motion-detector-enroll/src/motion-detect-take-n-photos/tone-four-dings.wav"
 
+# DERIVED_NAME = True names each render after its own settings instead of
+# overwriting OUTPUT, so an older sound is never lost:
+#   cue-4x300ms-2.637kHz.wav             only the defaults
+#   cue-8x300ms-2.637kHz-gap80ms.wav     non-default levers appear as suffixes
+#   cue-3x300ms-3.1kHz-step+2st-rms9000.wav
+# A name already holding *different* bytes gets -2, -3, ...; identical bytes reuse
+# the name. False (default) writes OUTPUT every time, which is what a project cue
+# with a fixed filename wants. CLI: --derived-name / --fixed-name.
+DERIVED_NAME = True
+
 # Sample rate in Hz. 44100 matches aplay/camera-project defaults; 48000 is fine
 # too. Bit depth is fixed at 16-bit mono (what aplay plays everywhere).
 SAMPLE_RATE = 44100

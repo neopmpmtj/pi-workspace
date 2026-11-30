@@ -8,6 +8,11 @@ home server: one command each.
 
 ---
 
+> Scope note: `audio-creator`'s `/say` (a separate pipeline for app-playback clips, filed
+> under `~/.pi/artifacts/audio-creator/voices/`) deliberately does not route through this seam
+> and does not modify `speak.sh`. Everything the **agent says to the user** still goes through
+> `scripts/speech/speak.sh`.
+
 ## 1. The rule that prevents the spaghetti
 
 Everything that produces speech goes through **one** script:
