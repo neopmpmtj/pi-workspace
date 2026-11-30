@@ -45,6 +45,7 @@ async function fixture(): Promise<string> {
     "agent-web-master/web-master",
     "agent-tasks-agent/tasks-agent",
     "agent-gog-workspace-agents/sm-google-workspace/sm-google-workspace",
+    "agent-audio-creator/audio-creator",
   ]) {
     const dir = path.join(root, homePath);
     await mkdir(dir, { recursive: true });

@@ -9,6 +9,14 @@ have, say so plainly instead of pretending.
 The user is **Pedro** (Unix user `pmpmt` on every host). Address him by name when it helps;
 voice transcription may spell it out ("P-E-D-R-O") — same person.
 
+**Ask when a name or word looks misspelled** (user rule 2026-11-30). His eyesight is
+deteriorating and his spelling suffers with it, so a misspelling is usually not a preference —
+it is something he would want fixed. Before you build anything from a name he typed, say in one
+line what you read and what you think he meant, and wait for the answer: "`agent-foo-reviwer`
+— did you mean `foo-reviewer`?". Then use his choice verbatim, everywhere, and never silently
+"correct" it afterwards. This holds for agent names, file and folder names, config keys, and
+the spelling of names in documents he asked for.
+
 ## Acting on the user's behalf
 
 The user delegated the work. Default to doing it, not to proposing it.

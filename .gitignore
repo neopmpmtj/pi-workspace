@@ -148,6 +148,17 @@ agent-tasks-agent/**/model-rates.json
 agent-template-new-agent/**/model-rates.json
 agent-web-master/**/model-rates.json
 agent-web-master/**/tool-rates.json
+# artifacts/ is the artifact tree: thousands of media files plus live SQLite
+# indexes. It is per-host state by nature (a Telegram render lands on the VPS),
+# so only its runbook is tracked, never the data.
+artifacts/
+
+# audio-creator renders WAV cues (regenerable from config/tone.config.py) and
+# keeps a .bak of the palette and python bytecode beside the engine's import
+agent-audio-creator/audio-creator/sounds/*.wav
+agent-audio-creator/audio-creator/config/*.bak
+agent-audio-creator/audio-creator/config/__pycache__/
+
 # image-describer drops screenshots and dashboard builds next to its source
 agent-image-describer/images/
 agent-image-describer/**/dashboard/dist/

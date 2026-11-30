@@ -1,0 +1,56 @@
+{
+  "name": "audio-creator",
+  "launcher": "pi-audio-creator",
+  "defaultPrompt": "/tone",
+  "call": "/tone [--set KEY=value ...] [--pitch-khz N] [--repeat N] [--out PATH]",
+  "purpose": "Makes sound files: renders bell/tone WAV cues from a documented palette (config/tone.config.py) and changes levers on request. Voices are phase two.",
+  "contract": "~/.pi/agent-audio-creator/audio-creator/docs/CALLING.md",
+  "commands": [
+    {
+      "name": "/tone",
+      "description": "Render a bell/tone WAV from config/tone.config.py: /tone \u00b7 /tone --set REPEAT=2 \u00b7 /tone --show \u00b7 /tone --help"
+    },
+    {
+      "name": "/ask",
+      "description": "One request, no chat turn: /ask \"question\". /ask --help lists the flags."
+    },
+    {
+      "name": "/usage",
+      "description": "Tokens and cost: /usage \u00b7 /usage --all \u00b7 /usage --session \u00b7 /usage <runId>"
+    }
+  ],
+  "tools": [
+    {
+      "name": "read",
+      "description": "read tool"
+    },
+    {
+      "name": "bash",
+      "description": "bash tool"
+    },
+    {
+      "name": "edit",
+      "description": "edit tool"
+    },
+    {
+      "name": "write",
+      "description": "write tool"
+    },
+    {
+      "name": "find",
+      "description": "find tool"
+    },
+    {
+      "name": "grep",
+      "description": "grep tool"
+    },
+    {
+      "name": "make_tone",
+      "description": "Render a bell/tone cue WAV: pitch_khz, duration_ms, repeat, gap_ms, step, target_rms, out, config; save=true persists into the palette first"
+    }
+  ],
+  "palette": "~/.pi/agent-audio-creator/audio-creator/config/tone.config.py",
+  "sounds": "~/.pi/agent-audio-creator/audio-creator/sounds",
+  "engine": "~/.pi/apps-scripts/make-tone-ding/make-tone-ding.py",
+  "latestRun": "~/.pi/agent-audio-creator/audio-creator/sounds/cue.wav"
+}

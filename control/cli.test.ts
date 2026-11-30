@@ -56,6 +56,7 @@ async function fixture(): Promise<string> {
     "agent-web-master/web-master",
     "agent-tasks-agent/tasks-agent",
     "agent-gog-workspace-agents/sm-google-workspace/sm-google-workspace",
+    "agent-audio-creator/audio-creator",
   ]) {
     homes[home] = { defaultProvider: "deepseek", defaultModel: "deepseek-flash", defaultThinkingLevel: "low", defaultTools: [] };
   }
@@ -228,7 +229,7 @@ describe("pi-config", () => {
       assert.equal(plane.gates.length, 7);
       assert.equal(plane.inputPhrase.append1, "hello");
       assert.equal(plane.promptBuild.options.length, promptBuildOptions.length);
-      assert.equal(plane.agents.length, 5);
+      assert.equal(plane.agents.length, 6);
 
       const text = await run(root, ["list"]);
       assert.match(text.out.join("\n"), /reminderNode\s+enabled=true/);

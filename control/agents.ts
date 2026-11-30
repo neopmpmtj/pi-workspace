@@ -38,6 +38,7 @@ export const AGENTS: readonly AgentSpec[] = [
     thinkingKey: "effort",
   },
   { id: "tasks", name: "Tasks", home: "agent-tasks-agent/tasks-agent", port: 8791, sitePath: "/tasks/" },
+  { id: "audio-creator", name: "Audio creator", home: "agent-audio-creator/audio-creator", port: null, sitePath: null },
   {
     id: "google-workspace",
     name: "Google Workspace",

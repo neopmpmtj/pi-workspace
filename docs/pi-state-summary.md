@@ -30,7 +30,7 @@ They overlap. They are allowed to differ.
 - COS itself is on the settings list only (it is the caller, not a sibling).
 - **lan-agent** is roster-only (own repo, gitignored here).
 - **template-new-agent** is `"publish": false` — on neither list.
-- image-describer, web-master, tasks-agent, and sm-google-workspace are on both.
+- image-describer, web-master, tasks-agent, sm-google-workspace and audio-creator are on both.
 - **keep-agent** and **keep-cli** were removed on 2026-11-07 and must not be restored. Port `:8790` is unused.
 
 Adding a sibling: `fetch:publications`, then a row in `control/agents.ts` if it should appear on `:8786`.
@@ -60,6 +60,7 @@ Gates in `config.json`: `modeSwitch`, `lessThanInputWords`, `inputContainsPath` 
 | web-master | `agent-web-master/web-master` | `pi-web-master` | `:8789` |
 | tasks-agent | `agent-tasks-agent/tasks-agent` | `pi-tasks-agent` | `:8791` |
 | sm-google-workspace | `agent-gog-workspace-agents/sm-google-workspace/sm-google-workspace` | `pi-sm-google-workspace` | none |
+| audio-creator | `agent-audio-creator/audio-creator` | `pi-audio-creator` | none (no dashboard); renders WAV cues through `apps-scripts/make-tone-ding` |
 | template-new-agent | `agent-template-new-agent/template-new-agent` | `pi-template-new-agent` (seed, not a live sibling) | default `:8792` if you run it |
 | lan-agent | `agent-lan-agent/lan-agent` (not in this git) | `pi-lan-agent` | none |
 
@@ -150,7 +151,7 @@ Git submodules under `agent/skills/`: `agent-replica-adapt`, `pi-prompt-dump`, `
 ## Also in this repo
 
 - **decision-nodes/**, **jev-classifier/** (submodule; empty until `git submodule update --init`)
-- **apps-scripts/**: `backup_laptop_tool`, `ExplainLike12`, `on-demand-stt-rewrite`, `text-to-speech`, `svg-scripts`, `archive-to-target-full-tree`, `file-dedupe` (content-hash duplicate finder, quarantine-first)
+- **apps-scripts/**: `backup_laptop_tool`, `ExplainLike12`, `on-demand-stt-rewrite`, `text-to-speech`, `svg-scripts`, `archive-to-target-full-tree`, `file-dedupe` (content-hash duplicate finder, quarantine-first), `make-tone-ding` (bell WAV cue generator: documented `.config.py` levers + `make-tone-ding` launcher)
 - **agents-shared-scripts/session-slim/** — `slim_session.py`
 - **shared-extensions/** — unused copies; COS loads local files
 - **scripts/** (repo root) — host-identity and sync tooling: `check-host-parity.sh`,

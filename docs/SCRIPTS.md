@@ -56,14 +56,16 @@ put shared helpers in `scripts/lib/`, and never leave a helper executable-by-acc
 
 ## 3. `~/.pi/apps-scripts/` — standalone projects
 
-Eight self-contained projects (`backup_laptop_tool`, `ExplainLike12`, `on-demand-stt-rewrite`,
+Nine self-contained projects (`backup_laptop_tool`, `ExplainLike12`, `on-demand-stt-rewrite`,
 `text-to-speech`, `svg-scripts`, `archive-to-target-full-tree`, `temp_holding_folder`,
-`file-dedupe`). Each keeps its own `.gitignore`, README and tests; they are not agent scripts.
+`file-dedupe`, `make-tone-ding`). Each keeps its own `.gitignore`, README and tests; they are
+not agent scripts.
 `archive-to-target-full-tree` is what `/archive` runs.
 
 | Project | What it does |
 | --- | --- |
 | `file-dedupe/` | `dedupe.py` — content-hash duplicate finder (`scan`/`report`/`apply`/`verify`/`restore`/`purge`), quarantine by default, resumable SQLite index, `python3 -m unittest discover -s tests` |
+| `make-tone-ding/` | `make-tone-ding.py` + `make-tone-ding.config.py` — synthesizes bell "ding" WAV cues. Every lever is a documented constant in the config (`PITCH_KHZ`, `DURATION_MS`, `REPEAT`, `GAP_MS`, `PITCH_STEP_SEMITONES`, `PARTIALS`, `MAIN_TAU_MS`, `ATTACK_MS`, `RELEASE_MS`, `TARGET_RMS`, `LIMITER`, `KNEE`, `CEILING`, `OUTPUT`, `SAMPLE_RATE`); CLI flags override the file, built-in defaults in the script are the fallback. `make-tone-ding` (launcher) · `--pitch-khz` · `--duration` · `--repeat` · `--gap` · `--step` · `--rms` · `--out` · `--config` · `--help`. Feeds the biometric-gate enroll project's cues |
 
 ## 4. `~/.pi/agent/skills/*/scripts` — scripted skills
 
@@ -79,6 +81,7 @@ Each skill owns its helpers (e.g. `agent-creator/scripts/scaffold.ts`,
 | `pi-config` | both | control-plane CLI (gates, modes, phrases, agent settings) |
 | `pi-web-master`, `pi-tasks-agent`, `pi-image-describer`, `pi-sm-google-workspace` | both | sibling launchers |
 | `pi-lan-agent`, `pi-explore-discover-pi` | laptop only | laptop-exclusive siblings |
+| `make-tone-ding` | both | runs `apps-scripts/make-tone-ding/make-tone-ding.py` with the same python; settings come from its `.config.py` |
 
 ## 6. Documentation that is not a script
 
