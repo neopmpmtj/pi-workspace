@@ -254,6 +254,12 @@ can find is a bug, not a preference.
 - **Machine-local state** → the "PER-HOST STATE" block of `~/.pi/.gitignore`; never commit it.
 - **Reachability** → AGENTS.md → `INDEX.md` or `docs/SCRIPTS.md` → the file. Two hops, never
   three.
+- **A produced artifact** (a rendered WAV, image, video, document) → `~/.pi/artifacts/<agent>/<kind>/`
+  through `/save-artifact <file> --description "one sentence"`, never left loose in a project or
+  a temp dir. The description is what makes thousands of files searchable later; the SQLite
+  indexes (`<agent>/index.sqlite`, `~/.pi/artifacts/index.sqlite`) are the index you query with
+  `/artifacts` instead of reading documentation. Runbook: `agent/docs/runbooks/artifacts-registry.md`.
+  Ask "is this already in artifacts?" (`/artifacts --search <words>`) before regenerating.
 - **Split a flat folder** when it passes ~15 files or holds two unrelated domains. Update
   every reference and the register in the same commit, never "later".
 - **Verify** → `bash scripts/check-registers.sh` (also run by `sync-hosts.sh check`) fails when

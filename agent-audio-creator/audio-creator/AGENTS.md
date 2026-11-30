@@ -17,8 +17,9 @@ inventing a lever; it is the reference, not this page.
 
 - Palette: `config/tone.config.py` — the values **you** render with. Anything a lever line omits
   falls back to the engine's built-in default, so the file stays short on purpose.
-- Output: `sounds/` (the palette's `OUTPUT`). Relative paths in a palette resolve against the
-  launch directory, so keep `OUTPUT` absolute.
+- Output: the artifacts tree, `~/.pi/artifacts/audio-creator/tones-and-sounds/` (the palette's
+  `OUTPUT`). Relative paths in a palette resolve against the launch directory, so keep `OUTPUT`
+  absolute. `sounds/` is now only scratch for experiments.
 - `config/tone.config.py.bak` is the previous palette, rewritten on every save. Roll back by
   copying it over the palette and re-rendering.
 
@@ -34,6 +35,17 @@ inventing a lever; it is the reference, not this page.
 
 Both paths shell out to the engine. Never write WAV bytes yourself, never hand-tune samples, and
 never create a second generator.
+
+## Filing what you make
+
+A render that lands in the artifacts tree is not yet indexed. File it:
+
+`/save-artifact <path> --description "four 2.637 kHz bell dings, 300 ms each" --tags bell,ding`
+
+and look things up with `/artifacts --search bell`. The indexes are
+`~/.pi/artifacts/audio-creator/index.sqlite` (yours) and `~/.pi/artifacts/index.sqlite` (every
+agent). Registry rules live in `~/.pi/agent/docs/runbooks/artifacts-registry.md`; the
+implementation is `~/.pi/agent/scripts/artifacts.ts` — do not write rows by hand.
 
 ## How to answer
 

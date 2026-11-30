@@ -17,6 +17,14 @@
     {
       "name": "/usage",
       "description": "Tokens and cost: /usage \u00b7 /usage --all \u00b7 /usage --session \u00b7 /usage <runId>"
+    },
+    {
+      "name": "/save-artifact",
+      "description": "File a rendered file into ~/.pi/artifacts and index it: /save-artifact <file> --description \"one sentence\""
+    },
+    {
+      "name": "/artifacts",
+      "description": "Query the artifacts index: /artifacts --search bell \u00b7 --agents \u00b7 --kind tones-and-sounds"
     }
   ],
   "tools": [
@@ -47,10 +55,15 @@
     {
       "name": "make_tone",
       "description": "Render a bell/tone cue WAV: pitch_khz, duration_ms, repeat, gap_ms, step, target_rms, out, config; save=true persists into the palette first"
+    },
+    {
+      "name": "save_artifact",
+      "description": "File a rendered sound or other produced file into ~/.pi/artifacts and index it with a description"
     }
   ],
   "palette": "~/.pi/agent-audio-creator/audio-creator/config/tone.config.py",
   "sounds": "~/.pi/agent-audio-creator/audio-creator/sounds",
   "engine": "~/.pi/apps-scripts/make-tone-ding/make-tone-ding.py",
-  "latestRun": "~/.pi/agent-audio-creator/audio-creator/sounds/cue.wav"
+  "latestRun": "~/.pi/agent-audio-creator/audio-creator/sounds/cue.wav",
+  "artifacts": "~/.pi/artifacts/audio-creator/tones-and-sounds"
 }
