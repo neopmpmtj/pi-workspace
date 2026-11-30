@@ -44,7 +44,7 @@ export default function registerArtifacts(pi: ExtensionAPI): void {
       const parsed = parseSave(args);
       if ("error" in parsed) return fail(pi, ctx, parsed.error);
       const result = await call(["save", ...parsed.argv]);
-      if (result.code !== 0) return fail(pi, ctx, result.stderr.trim() || `exit ${result.code}`);
+      if (result.code !== 0) return fail(pi, ctx, reason(result));
       say(pi, ctx, result.stdout.trim());
     },
   });
@@ -55,7 +55,7 @@ export default function registerArtifacts(pi: ExtensionAPI): void {
       if (args.trim() === "--help" || args.trim() === "-h") return say(pi, ctx, LIST_HELP);
       const argv = args.includes("--agents") ? ["agents"] : ["list", ...args.trim().split(/\s+/).filter(Boolean)];
       const result = await call(argv);
-      if (result.code !== 0) return fail(pi, ctx, result.stderr.trim() || `exit ${result.code}`);
+      if (result.code !== 0) return fail(pi, ctx, reason(result));
       say(pi, ctx, result.stdout.trim() || "no artifacts yet");
     },
   });
@@ -142,6 +142,11 @@ function call(argv: string[]): Promise<{ code: number; stdout: string; stderr: s
       stderr: error.stderr || error.message || "artifacts cli failed",
     }),
   );
+}
+
+/** The CLI prefixes its own "[FAIL]"; never print it twice. */
+function reason(result: { code: number; stderr: string }): string {
+  return result.stderr.trim().replace(/^\[FAIL\]\s*/, "") || `exit ${result.code}`;
 }
 
 function say(pi: ExtensionAPI, ctx: ExtensionCommandContext, text: string): void {

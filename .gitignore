@@ -91,6 +91,7 @@ agent-web-master/web-master/default-*.json
 agent-tasks-agent/tasks-agent/settings.json
 agent-gog-workspace-agents/sm-google-workspace/sm-google-workspace/settings.json
 agent-image-describer/image-describer/settings.json
+agent-audio-creator/audio-creator/settings.json
 agent-template-new-agent/template-new-agent/settings.json
 #
 # Telegram bot config + bridge runtime state, at any depth
