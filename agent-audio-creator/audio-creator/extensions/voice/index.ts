@@ -28,6 +28,7 @@ const HELP = `Synthesize a short spoken phrase into the artifacts tree. No model
 /say --voice pt_PT-tugão-medium "Introduza a palavra-passe"
 /say --length-scale 1.3 "Please look at the camera"     slower, clearer
 /say --out /tmp/draft.wav "draft only"                  exact path, not filed
+/say --word-gap 300 "VAMOS CARMITA SAI DA CAMA"      one word at a time, evenly spaced
 /say --no-save "render but keep it out of the index"
 /say --espeak "fallback engine"                          robotic, for a placeholder only
 
@@ -114,6 +115,12 @@ function parseSay(raw: string): Parsed {
     }
     if (token === "--espeak") {
       argv.push("--espeak");
+      continue;
+    }
+    if (token === "--word-gap") {
+      const value = tokens[++i];
+      if (value === undefined) return { error: "--word-gap needs milliseconds, e.g. --word-gap 300" };
+      argv.push("--word-gap", value);
       continue;
     }
     if (valued.has(token)) {

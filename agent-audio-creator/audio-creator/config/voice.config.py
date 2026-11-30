@@ -64,6 +64,13 @@ RESAMPLE_HZ = 0
 # Characters allowed in one phrase. A prompt is a sentence, not a paragraph.
 MAX_CHARS = 240
 
+# 0 = speak the text as one utterance (natural prosody, but piper runs the first
+# words together and trails off at the end). Above 0 = synthesize each word on its
+# own and join them with exactly this much silence, trimmed so the gap is real:
+# 250 ms is brisk but even, 400 ms is deliberate. Every word then gets identical
+# spacing and no word swallows the next. The value is part of the file name (-wgN).
+WORD_GAP_MS = 0
+
 # ---------------------------------------------------------------------------
 # WHERE IT GOES
 # ---------------------------------------------------------------------------

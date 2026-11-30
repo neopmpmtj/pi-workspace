@@ -22,9 +22,11 @@ different phrase or different settings gets its own file.
 import argparse
 import hashlib
 import importlib.util
+import json
 import math
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -48,6 +50,7 @@ DEFAULTS: dict[str, object] = {
     "TARGET_LUFS": -16.0,
     "RESAMPLE_HZ": 0,
     "MAX_CHARS": 240,
+    "WORD_GAP_MS": 0,  # >0: synthesize each word separately and join with this silence
     "VOICE_DIR": str(Path.home() / ".pi/artifacts/audio-creator/voices"),
     "DERIVED_NAME": True,
 }
@@ -77,8 +80,10 @@ def derived_name(text: str, settings: dict[str, object], out: Path) -> Path:
     voice = str(settings["VOICE"])
     short = voice.split("_")[-1].split("-")[0] if "_" in voice else voice
     digest = hashlib.sha1(text.strip().encode("utf-8")).hexdigest()[:4]
+    gap = int(settings["WORD_GAP_MS"])
+    tail = f"-wg{gap}" if gap else ""
     return out.with_name(
-        f"voice-{slug(text)}-{slug(short)}-{float(settings['LENGTH_SCALE']):g}-{digest}.wav"
+        f"voice-{slug(text)}-{slug(short)}-{float(settings['LENGTH_SCALE']):g}{tail}-{digest}.wav"
     )
 
 
@@ -130,8 +135,45 @@ def synthesize(text: str, out: Path, settings: dict[str, object]) -> str:
     raise SystemExit(f"[FAIL] unknown ENGINE {engine} (piper | espeak)")
 
 
+def join_words(text: str, out: Path, settings: dict[str, object], gap_ms: int, scratch: Path) -> None:
+    """One clip, one word at a time, equal silence between — even spacing by construction."""
+    words = [w for w in re.split(r"\s+", text.strip()) if w]
+    pieces: list[list[int]] = []
+    rate = 0
+    for index, word in enumerate(words):
+        piece = scratch / f"w{index}.wav"
+        synthesize(word, piece, settings)
+        frames, rate = wav_frames(piece)
+        pieces.append(trim(frames, rate))  # piper pads each clip; the silence must be ours
+    silence = [0] * int(rate * gap_ms / 1000)
+    joined: list[int] = []
+    for index, frames in enumerate(pieces):
+        if index:
+            joined.extend(silence)
+        joined.extend(frames)
+    with wave.open(str(out), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(struct.pack("<%dh" % len(joined), *joined))
+
+
+def trim(frames: list[int], rate: int, keep_ms: int = 15) -> list[int]:
+    """Drop piper's leading/trailing silence so the join is exactly the gap asked for."""
+    threshold = max(abs(v) for v in frames) * 0.02 if frames else 0
+    first = next((i for i, v in enumerate(frames) if abs(v) > threshold), 0)
+    last = next((i for i, v in enumerate(reversed(frames)) if abs(v) > threshold), 0)
+    pad = int(rate * keep_ms / 1000)
+    return frames[max(0, first - pad) : len(frames) - max(0, last - pad)]
+
+
 def polish(out: Path, settings: dict[str, object]) -> list[str]:
-    """Loudness and sample rate in one ffmpeg pass; returns the receipt notes."""
+    """Loudness and sample rate. Returns the receipt notes.
+
+    Two-pass loudnorm (measure, then one static gain in linear mode). Single-pass
+    loudnorm is dynamic and audibly ramps a short clip — the first words loud, the
+    tail quiet — which is why this is not one filter.
+    """
     notes: list[str] = []
     need_norm = bool(settings["LOUDNORM"])
     rate = int(settings["RESAMPLE_HZ"])
@@ -140,22 +182,48 @@ def polish(out: Path, settings: dict[str, object]) -> list[str]:
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         return ["ffmpeg missing: kept the raw synth"]
+    audio_rate = rate or wav_frames(out)[1]
+
     filters: list[str] = []
     if need_norm:
-        filters.append(f"loudnorm=I={float(settings['TARGET_LUFS']):g}:TP=-1.5:LRA=11")
-        notes.append(f"loudnorm {float(settings['TARGET_LUFS']):g} LUFS")
+        target = f"loudnorm=I={float(settings['TARGET_LUFS']):g}:TP=-1.5:LRA=11"
+        measured = measure_loudness(ffmpeg, out, target)
+        if measured:
+            filters.append(f"{target}:{measured}:linear=true")
+            notes.append(f"loudnorm {float(settings['TARGET_LUFS']):g} LUFS (two-pass, linear)")
+        else:
+            filters.append(f"{target}:linear=true")
+            notes.append("loudnorm (measure failed, dynamic)")
     if rate > 0:
         filters.append(f"aresample={rate}")
         notes.append(f"{rate} Hz")
+
     polished = out.with_suffix(".polished.wav")
-    # loudnorm upsamples to 192 kHz on its own; pin the output rate to what this clip should be.
-    keep = int(settings["RESAMPLE_HZ"]) or wav_frames(out)[1]
     run([
         ffmpeg, "-y", "-loglevel", "error", "-i", str(out),
-        "-af", ",".join(filters), "-ar", str(keep), "-ac", "1", str(polished),
+        "-af", ",".join(filters), "-ar", str(audio_rate), "-ac", "1", str(polished),
     ])
     polished.replace(out)
     return notes
+
+
+def measure_loudness(ffmpeg: str, file: Path, target: str) -> str | None:
+    """First loudnorm pass: the measured values, as the key=value string pass two wants."""
+    result = subprocess.run(
+        [ffmpeg, "-hide_banner", "-nostats", "-i", str(file), "-af", f"{target}:print_format=json", "-f", "null", "-"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return None
+    try:
+        payload = json.loads(result.stderr[result.stderr.rindex("{") : result.stderr.rindex("}") + 1])
+        return "measured_I={}:measured_TP={}:measured_LRA={}:measured_thresh={}:offset={}".format(
+            payload["input_i"], payload["input_tp"], payload["input_lra"],
+            payload["input_thresh"], payload["target_offset"],
+        )
+    except (ValueError, KeyError):
+        return None
 
 
 def main() -> None:
@@ -166,6 +234,7 @@ def main() -> None:
     parser.add_argument("--length-scale", type=float, help="speaking rate; >1 is slower")
     parser.add_argument("--config", help="another voice config file")
     parser.add_argument("--no-loudnorm", action="store_true", help="skip the ffmpeg loudness pass")
+    parser.add_argument("--word-gap", type=int, help="synthesize each word separately, joined by this many ms of silence")
     parser.add_argument("--espeak", action="store_true", help="force the espeak fallback")
     args = parser.parse_args()
 
@@ -179,6 +248,8 @@ def main() -> None:
         settings["LOUDNORM"] = False
     if args.espeak:
         settings["ENGINE"] = "espeak"
+    if args.word_gap:
+        settings["WORD_GAP_MS"] = args.word_gap
 
     text = " ".join((args.text or "").split())
     if not text:
@@ -200,7 +271,12 @@ def main() -> None:
     scratch = Path(tempfile.mkdtemp())
     try:
         raw = scratch / "raw.wav"
-        engine = synthesize(text, raw, settings)
+        gap = int(settings["WORD_GAP_MS"])
+        if gap > 0:
+            engine = "piper(words)"
+            join_words(text, raw, settings, gap, scratch)
+        else:
+            engine = synthesize(text, raw, settings)
         shutil.copyfile(raw, out)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -213,6 +289,7 @@ def main() -> None:
     print(
         f"{out}: {seconds:.3f}s  voice={settings['VOICE']}  engine={engine}  "
         f"length={float(settings['LENGTH_SCALE']):g}  noiseW={float(settings['NOISE_W']):g}  chars={len(text)}"
+        + (f"  wordGap={int(settings['WORD_GAP_MS'])}ms" if int(settings["WORD_GAP_MS"]) else "")
     )
     print(
         f"  {rate} Hz · peak {peak} · rms {rms:.0f} · "
