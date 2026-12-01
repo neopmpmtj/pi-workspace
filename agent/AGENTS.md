@@ -269,6 +269,31 @@ can find is a bug, not a preference.
 - **Verify** → `bash scripts/check-registers.sh` (also run by `sync-hosts.sh check`) fails when
   a script or runbook has no row.
 
+## Projects (`~/.pi/projects/`)
+
+A project is a folder under `~/.pi/projects/<name>/` and **its own git repo**, with
+**no `.gitignore`**: the whole tree is tracked so no change is invisible. The house
+convention lives in `~/.pi/projects/README.md` — read it before starting a project.
+
+When the user says "check the changes I made", the turn is not finished until it has
+committed them:
+
+1. `git -C <project> status --short` + `git diff` — what changed on disk since the last
+   commit (his edits, or files his own scripts wrote).
+2. Read and report the change.
+3. `git -C <project> add -A` then `git -C <project> commit -m "<what changed> | <what the
+   analysis found>"`.
+
+The message carries the diff and the conclusion, so the next check is `git log -p -1`
+and not a fresh re-derivation. `/projects/` is ignored by `~/.pi/.gitignore` so this
+repo never records a nested repo as a gitlink.
+
+**Pushing is off for now** (user, 2026-12-01: "no pushing for now"). That is the
+current state, not the design: a new project repo gets `git init` and no remote is
+added yet, so history stays on this laptop. When he says push, add the remote, push,
+and update this paragraph and the one in `~/.pi/projects/README.md` — the two must not
+drift. Do not silently push a project in the meantime.
+
 ## Do not reintroduce
 
 These were real bugs in this tree. Do not put them back.

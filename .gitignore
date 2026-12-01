@@ -187,6 +187,10 @@ sessions-slim/
 postgres-migration/**
 web-search-cache/
 z.old/
+# projects/ is its own repo (own history, one commit per analysis turn, no
+# .gitignore by design so every change shows). Ignored here so this repo never
+# records it as a gitlink.
+/projects/
 # agent-lan-agent is a standalone git repo (own history, own .gitignore).
 # Tracked here only until 2026-11-03; the nested repo would otherwise be
 # picked up as an untracked directory by every status call.

@@ -14,6 +14,14 @@ is recoverable from the git history of this file.
       laptop key works over a fresh session, then `PasswordAuthentication no` + reload.
       Runbook: `docs/runbooks/lan-server-192.168.1.60/lan-file-server-ssh-setup.md`.
 
+## Projects repo (deferred 2026-12-01)
+
+- [ ] **Project repos are not pushed — for now.** `~/.pi/projects/<name>/` is one local repo
+      each, `git init`, no remote, one commit per analysis turn (convention:
+      `~/.pi/projects/README.md`, rule also in `AGENTS.md` § Projects). Re-open the day Pedro
+      says push: add a remote, push the history, then fix the "off for now" wording in both
+      docs so they do not keep claiming the temporary state.
+
 ## LAN server as a work machine (agreed 2025-11-03)
 
 - [ ] Laptop-side shim so CoS can delegate to `pi-cloud` / `pi-ollama` on `.60` (an `ssh`-based
