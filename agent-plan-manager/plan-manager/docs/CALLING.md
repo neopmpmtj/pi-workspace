@@ -11,7 +11,10 @@ cd ~/.pi/agent-plan-manager/plan-manager && pi-plan-manager -p "/plan append <id
 
 Verbs: `new <title> [--goal "..."]` · `list [--all]` · `show <id>` · `append <id> <step>` ·
 `done|doing|todo <id> <n>` · `note <id> <text>` · `pause <id> [why]` · `resume <id> [note]` ·
-`close <id> [summary]`. An id may be any unique prefix.
+`close <id> [summary]` · `stats [<id>] [--all]`. An id may be any unique prefix.
+
+Set `PI_PLAN_ACTOR=cos` on the call so the audit row says the chief of staff made it; the
+session id is taken from Pi's own `PI_SESSION_ID`.
 
 The same verbs from a shell, for scripts:
 
@@ -31,5 +34,7 @@ plan, or working out which plan the user means. The agent still writes through
 
 ## Store
 
-`plans/<id>/plan.json` (canonical) · `PLAN.md` (rendered) · `history.jsonl` (append-only).
-Git-tracked in `~/.pi`, so plans sync between the laptop and the VPS.
+`plans/plans.sqlite` (working store: plans, steps, notes, interactions, journal) ·
+`plans/journal.jsonl` (append-only record, the database rebuilds from it) ·
+`plans/<id>/PLAN.md` (rendered view). All of `plans/` is machine-local and gitignored by the
+user's decision (2026-12-06): nothing about a plan travels through git for now.

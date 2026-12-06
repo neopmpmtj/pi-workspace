@@ -94,6 +94,8 @@ agent-image-describer/image-describer/settings.json
 agent-audio-creator/audio-creator/settings.json
 agent-template-new-agent/template-new-agent/settings.json
 agent-plan-manager/plan-manager/settings.json
+# plan store — machine-local by the user's decision (2026-12-06): no database travels in git
+agent-plan-manager/plan-manager/plans/
 #
 # Telegram bot config + bridge runtime state, at any depth
 **/telegram.json

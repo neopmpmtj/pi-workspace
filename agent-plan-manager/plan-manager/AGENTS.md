@@ -9,15 +9,18 @@ already done plus the to-do inside the plan not yet executed.
 
 ## The store is the truth
 
-Plans live in `plans/<id>/` in this home, written by `src/plans.ts`:
+`plans/plans.sqlite` is the working store — Node's built-in SQLite, tables `plans`, `steps`,
+`notes`, `interactions`, `journal`. `plans/journal.jsonl` is the append-only record beside it:
+every write is one line there and one row in `interactions`, and the database is rebuilt from
+the journal when it is missing. **Both files are machine-local and gitignored** (user decision,
+2026-12-06) — they are not synced between the laptop and the VPS for now.
 
-- `plan.json` — canonical: id, title, status (`active` | `paused` | `closed`), goal, steps
-  (`todo` | `doing` | `done`), notes, history.
-- `PLAN.md` — rendered view, regenerated on every write. Never edit it by hand.
-- `history.jsonl` — append-only events: start, append, done/doing/todo, note, pause,
-  resume, close.
+Every write stamps the plan: `updated_at` moves, one `interactions` row says which session and
+which actor made it. `sessions` in the stats is `COUNT(DISTINCT session_id)`, so a new
+intervention on a new session is a new session — that is how a plan's real cost in attention
+stays visible after months.
 
-**Never hand-edit `plan.json`, `PLAN.md`, or `history.jsonl`.** Use the CLI:
+**Never hand-edit the database, the journal, or `PLAN.md`.** Use the CLI:
 
 ```bash
 node --experimental-strip-types scripts/plan.ts list
@@ -29,9 +32,15 @@ node --experimental-strip-types scripts/plan.ts note <id> "<text>"
 node --experimental-strip-types scripts/plan.ts pause <id> ["why"]
 node --experimental-strip-types scripts/plan.ts resume <id> ["note"]
 node --experimental-strip-types scripts/plan.ts close <id> ["summary"]
+node --experimental-strip-types scripts/plan.ts stats [<id>] [--all]
 ```
 
-`/plan <same args>` runs the same verbs in-process; a unique id prefix is enough.
+`/plan <same args>` runs the same verbs in-process; a unique id prefix is enough. Set
+`PI_PLAN_ACTOR=cos` when the caller is the chief of staff, so the audit says who came.
+
+`PLAN.md` in `plans/<id>/` is a rendered view, rewritten on every write. The statistics are the
+audit: days open, writes, sessions, steps done, and writes per done step — a plan that needed
+many sessions per finished step is visible without reading the journal.
 
 ## What plain language maps to
 
@@ -51,6 +60,6 @@ If two plans could match a word, list and ask which — never guess an id.
 - Then the next open step, if there is one.
 - Never invent progress: a step is `done` only when the work is verified.
 - Do not create a plan for a one-off question; a plan is for work that spans turns.
-- Files under `plans/` are git-tracked in `~/.pi`, so they sync to the laptop and the VPS.
+- `plans/` is gitignored on purpose: no database travels through git for now.
 
 Token usage and `/ask` calls are recorded in the local SQLite ledger; `/usage` reports cost.

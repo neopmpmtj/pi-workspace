@@ -1,25 +1,34 @@
 // /plan — the deterministic plan verbs, no model turn and no tokens.
 //
-// The store lives in ../plans/<id>/ (plan.json + PLAN.md + history.jsonl).
-// This extension is a thin printer: every verb is implemented once in
-// src/plan-commands.ts, which scripts/plan.ts also calls.
+// The store is ./plans/plans.sqlite (working truth) plus ./plans/journal.jsonl
+// (durable, append-only). Both are machine-local. Every verb is implemented once
+// in src/plan-commands.ts, which scripts/plan.ts also calls.
 import { writeSync } from "node:fs";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { PlanError } from "../../src/plans.ts";
+import { PlanError, replayJournal } from "../../src/plans.ts";
 import { PLAN_HELP, runPlanCommand } from "../../src/plan-commands.ts";
 import { recordCommandIfUnsaved } from "../../src/session-command.ts";
 
 const DESCRIPTION =
-  "Plans: /plan new <title> · list [--all] · show <id> · append <id> <step> · done|doing|todo <id> <n> · note <id> <text> · pause <id> [why] · resume <id> · close <id> [summary]";
+  "Plans: /plan new <title> · list [--all] · show <id> · append <id> <step> · done|doing|todo <id> <n> · note <id> <text> · pause <id> [why] · resume <id> · close <id> [summary] · stats [<id>] [--all]";
 
 export default function registerPlan(pi: ExtensionAPI): void {
+  pi.on("session_start", async () => {
+    try {
+      replayJournal();
+    } catch (error) {
+      // A journal problem must not stop the session; /plan will report it.
+      process.stderr.write(`plan store: ${(error as Error).message}\n`);
+    }
+  });
+
   pi.registerCommand("plan", {
     description: DESCRIPTION,
     handler: async (args: string, ctx: ExtensionCommandContext) => {
       const command = args.trim() === "" ? "/plan" : `/plan ${args.trim()}`;
       let text: string;
       try {
-        text = runPlanCommand(args.trim() === "" ? [] : args.trim().split(/\s+/));
+        text = runPlanCommand(args.trim() === "" ? [] : splitArgs(args.trim()));
       } catch (error) {
         text = error instanceof PlanError ? error.message : `plan failed: ${(error as Error).message}`;
         if (error instanceof PlanError) text += `\n\n${PLAN_HELP}`;
@@ -27,6 +36,30 @@ export default function registerPlan(pi: ExtensionAPI): void {
       showText(pi, ctx, "plan-manager-plan", text, command);
     },
   });
+}
+
+/** Quote-aware enough for a one-line command: "two words" stays one argument. */
+function splitArgs(line: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  for (const char of line) {
+    if (quote) {
+      if (char === quote) quote = null;
+      else current += char;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (/\s/.test(char)) {
+      if (current !== "") {
+        parts.push(current);
+        current = "";
+      }
+    } else {
+      current += char;
+    }
+  }
+  if (current !== "") parts.push(current);
+  return parts;
 }
 
 function showText(pi: ExtensionAPI, ctx: ExtensionCommandContext, customType: string, text: string, command: string): void {

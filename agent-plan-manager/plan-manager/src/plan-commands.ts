@@ -4,20 +4,25 @@
 import {
   PlanError,
   addNote,
+  allPlanStats,
   appendStep,
   closePlan,
   createPlan,
   formatList,
+  formatStats,
   getPlan,
   listPlans,
   pausePlan,
+  planStats,
   renderPlan,
   resumePlan,
   setStepState,
+  type Caller,
   type StepState,
 } from "./plans.ts";
+import { storeDir } from "./db.ts";
 
-export const PLAN_HELP = `Plans — deterministic, one folder per plan.
+export const PLAN_HELP = `Plans — deterministic, one SQLite store with an append-only journal.
 
   /plan new <title> [--goal "the outcome"]
   /plan list [--all]              open plans; --all includes closed
@@ -30,6 +35,7 @@ export const PLAN_HELP = `Plans — deterministic, one folder per plan.
   /plan pause <id> [reason]       stop carrying on, keep it open
   /plan resume <id> [note]        carry on again
   /plan close <id> [summary]      finish it
+  /plan stats [<id>] [--all]      writes, sessions, days open, done/total
 
 An id may be any unique prefix. Steps are numbered from 1 and keep their number.`;
 
@@ -51,7 +57,8 @@ function stepIndex(raw: string | undefined): number {
 }
 
 /** `/plan <verb> ...` as text. Throws PlanError for anything the user must fix. */
-export function runPlanCommand(argv: string[], root?: string): string {
+export function runPlanCommand(argv: string[], dir?: string, meta: Caller = {}): string {
+  const where = dir ?? storeDir();
   const [verb = "", ...rest] = argv;
   if (verb === "" || verb === "help" || verb === "--help") return PLAN_HELP;
 
@@ -61,56 +68,58 @@ export function runPlanCommand(argv: string[], root?: string): string {
     const titleWords = goalAt === -1 ? rest : rest.slice(0, goalAt);
     const title = words(titleWords);
     if (title === "") throw new PlanError("a plan needs a title: /plan new <title>");
-    const goal = words(goalWords);
-    const plan = root === undefined ? createPlan(title, { goal }) : createPlan(title, { goal, root });
+    const plan = createPlan(title, { goal: words(goalWords), dir: where, caller: meta });
     return `Created and started ${plan.id}\n\n${renderPlan(plan)}`;
   }
 
   if (verb === "list") {
     const all = rest.includes("--all");
-    return formatList(root === undefined ? listPlans({ all }) : listPlans({ all, root }));
+    return formatList(listPlans({ all, dir: where }), where);
+  }
+
+  if (verb === "stats") {
+    if (rest.length === 0) return formatStats(allPlanStats({ dir: where }));
+    if (rest[0] === "--all") return formatStats(allPlanStats({ all: true, dir: where }));
+    return formatStats([planStats(rest[0], where)]);
   }
 
   const [token, ...tail] = rest;
   if (!token) throw new PlanError(`/plan ${verb} needs a plan id (see /plan list)`);
 
-  if (verb === "show") return renderPlan(root === undefined ? getPlan(token) : getPlan(token, root));
+  if (verb === "show") return renderPlan(getPlan(token, where));
 
   if (verb === "append") {
-    const text = words(tail);
-    const plan = root === undefined ? appendStep(token, text) : appendStep(token, text, root);
+    const plan = appendStep(token, words(tail), where, meta);
     const added = plan.steps[plan.steps.length - 1];
-    return `Appended to ${plan.id}\n\n- [ ] ${added.id}. ${added.text}\n\nSteps: ${plan.steps.filter((s) => s.state === "done").length}/${plan.steps.length} done.`;
+    return `Appended to ${plan.id}\n\n- [ ] ${added.ordinal}. ${added.text}\n\nSteps: ${plan.steps.filter((s) => s.state === "done").length}/${plan.steps.length} done.`;
   }
 
   const state = stepStateFor(verb);
   if (state !== null) {
     const index = stepIndex(tail[0]);
-    const plan = root === undefined
-      ? setStepState(token, index, state)
-      : setStepState(token, index, state, root);
+    const plan = setStepState(token, index, state, where, meta);
     const done = plan.steps.filter((s) => s.state === "done").length;
     return `${plan.id}: step ${index} is ${state}.\n\nSteps: ${done}/${plan.steps.length} done.`;
   }
 
   if (verb === "note") {
-    const plan = root === undefined ? addNote(token, words(tail)) : addNote(token, words(tail), root);
+    const plan = addNote(token, words(tail), where, meta);
     return `Noted on ${plan.id}: ${plan.notes[plan.notes.length - 1].text}`;
   }
 
   if (verb === "pause") {
-    const plan = root === undefined ? pausePlan(token, words(tail)) : pausePlan(token, words(tail), root);
+    const plan = pausePlan(token, words(tail), where, meta);
     return `Paused ${plan.id}. ${plan.steps.filter((s) => s.state !== "done").length} step(s) still open.`;
   }
 
   if (verb === "resume") {
-    const plan = root === undefined ? resumePlan(token, words(tail)) : resumePlan(token, words(tail), root);
+    const plan = resumePlan(token, words(tail), where, meta);
     const next = plan.steps.find((s) => s.state !== "done");
-    return `Resumed ${plan.id}.${next ? ` Next: ${next.id}. ${next.text}` : " No open steps."}`;
+    return `Resumed ${plan.id}.${next ? ` Next: ${next.ordinal}. ${next.text}` : " No open steps."}`;
   }
 
   if (verb === "close") {
-    const plan = root === undefined ? closePlan(token, words(tail)) : closePlan(token, words(tail), root);
+    const plan = closePlan(token, words(tail), where, meta);
     const open = plan.steps.filter((s) => s.state !== "done").length;
     return `Closed ${plan.id}.${open > 0 ? ` ${open} step(s) were still open.` : " All steps done."}`;
   }

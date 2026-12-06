@@ -1,26 +1,37 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   PlanError,
   addNote,
+  allPlanStats,
   appendStep,
   closePlan,
+  closeStore,
   createPlan,
   formatList,
+  formatStats,
   getPlan,
+  journalPath,
   listPlans,
   pausePlan,
+  planStats,
   renderPlan,
+  replayJournal,
   resumePlan,
   setStepState,
   slugify,
 } from "../src/plans.ts";
 
-function root(): string {
+function store(): string {
   return mkdtempSync(path.join(tmpdir(), "plans-test-"));
+}
+
+function done(dir: string): void {
+  closeStore(dir);
+  rmSync(dir, { recursive: true, force: true });
 }
 
 test("slugify keeps words and strips accents", () => {
@@ -29,93 +40,138 @@ test("slugify keeps words and strips accents", () => {
   assert.equal(slugify("   "), "plan");
 });
 
-test("a new plan is active, has a Start section and a history row", () => {
-  const r = root();
+test("a new plan is active, has a Start view, one journal line and zero writes", () => {
+  const dir = store();
   try {
-    const plan = createPlan("Migrate sessions", { goal: "Move JSONL to SQLite", root: r });
+    const plan = createPlan("Migrate sessions", { goal: "Move JSONL to SQLite", dir });
     assert.equal(plan.id, "migrate-sessions");
     assert.equal(plan.status, "active");
     assert.equal(plan.goal, "Move JSONL to SQLite");
     assert.equal(plan.steps.length, 0);
     assert.match(renderPlan(plan), /## Start/);
-    const history = readFileSync(path.join(r, plan.id, "history.jsonl"), "utf8").trim();
-    assert.match(history, /"kind":"start"/);
+    assert.ok(existsSync(path.join(dir, plan.id, "PLAN.md")));
+    assert.equal(readFileSync(journalPath(dir), "utf8").trim().split("\n").length, 1);
+    const stats = planStats(plan.id, dir);
+    assert.equal(stats.writes, 1);
+    assert.equal(stats.sessions, 1);
+    assert.equal(stats.total, 0);
   } finally {
-    rmSync(r, { recursive: true, force: true });
+    done(dir);
   }
 });
 
 test("duplicate titles get distinct ids", () => {
-  const r = root();
+  const dir = store();
   try {
-    assert.equal(createPlan("Same", { root: r }).id, "same");
-    assert.equal(createPlan("Same", { root: r }).id, "same-2");
+    assert.equal(createPlan("Same", { dir }).id, "same");
+    assert.equal(createPlan("Same", { dir }).id, "same-2");
   } finally {
-    rmSync(r, { recursive: true, force: true });
+    done(dir);
   }
 });
 
 test("append, done and prefix resolution", () => {
-  const r = root();
+  const dir = store();
   try {
-    const created = createPlan("Voice pipeline", { root: r });
-    appendStep(created.id, "Wire the bridge", r);
-    const withSteps = appendStep(created.id, "Ship it", r);
-    assert.deepEqual(withSteps.steps.map((s) => s.id), [1, 2]);
-    setStepState("voice", 1, "done", r);
-    const plan = getPlan("voice", r);
+    const created = createPlan("Voice pipeline", { dir });
+    appendStep(created.id, "Wire the bridge", dir);
+    const withSteps = appendStep(created.id, "Ship it", dir);
+    assert.deepEqual(withSteps.steps.map((s) => s.ordinal), [1, 2]);
+    setStepState("voice", 1, "done", dir);
+    const plan = getPlan("voice", dir);
     assert.equal(plan.steps[0].state, "done");
     assert.equal(plan.steps[1].state, "todo");
     assert.match(renderPlan(plan), /- \[x\] 1\. Wire the bridge/);
     assert.match(renderPlan(plan), /- \[ \] 2\. Ship it/);
   } finally {
-    rmSync(r, { recursive: true, force: true });
+    done(dir);
   }
 });
 
 test("ambiguous prefixes are refused", () => {
-  const r = root();
+  const dir = store();
   try {
-    createPlan("Plan alpha", { root: r });
-    createPlan("Plan beta", { root: r });
-    assert.throws(() => getPlan("plan", r), PlanError);
-    assert.equal(getPlan("plan-a", r).id, "plan-alpha");
+    createPlan("Plan alpha", { dir });
+    createPlan("Plan beta", { dir });
+    assert.throws(() => getPlan("plan", dir), PlanError);
+    assert.equal(getPlan("plan-a", dir).id, "plan-alpha");
   } finally {
-    rmSync(r, { recursive: true, force: true });
+    done(dir);
   }
 });
 
-test("pause, resume and close move status and keep events", () => {
-  const r = root();
+test("pause, resume and close move status and keep the audit rows", () => {
+  const dir = store();
   try {
-    const created = createPlan("Migration", { root: r });
-    assert.equal(pausePlan(created.id, "waiting for the laptop", r).status, "paused");
-    assert.equal(resumePlan(created.id, "", r).status, "active");
-    addNote(created.id, "decided to keep JSONL", r);
-    const closed = closePlan(created.id, "done", r);
+    const created = createPlan("Migration", { dir });
+    assert.equal(pausePlan(created.id, "waiting for the laptop", dir).status, "paused");
+    assert.equal(resumePlan(created.id, "", dir).status, "active");
+    addNote(created.id, "decided to keep JSONL", dir);
+    const closed = closePlan(created.id, "done", dir);
     assert.equal(closed.status, "closed");
-    const kinds = closed.history.map((e) => e.kind);
-    assert.deepEqual(kinds, ["start", "pause", "resume", "note", "close"]);
-    assert.throws(() => appendStep(created.id, "too late", r), PlanError);
-    assert.equal(listPlans({ root: r }).length, 0);
-    assert.equal(listPlans({ all: true, root: r }).length, 1);
+    assert.ok(closed.closed);
+    assert.throws(() => appendStep(created.id, "too late", dir), PlanError);
+    assert.equal(listPlans({ dir }).length, 0);
+    assert.equal(listPlans({ all: true, dir }).length, 1);
+    assert.equal(planStats(created.id, dir).writes, 5);
   } finally {
-    rmSync(r, { recursive: true, force: true });
+    done(dir);
   }
 });
 
-test("formatList shows progress and the next step", () => {
-  const r = root();
+test("stats count writes and distinct sessions", () => {
+  const dir = store();
   try {
-    const created = createPlan("Agent plans", { root: r });
-    appendStep(created.id, "First", r);
-    appendStep(created.id, "Second", r);
-    setStepState(created.id, 1, "done", r);
-    const text = formatList(listPlans({ root: r }));
-    assert.match(text, /1\/2/);
-    assert.match(text, /next: 2\. Second/);
-    assert.match(formatList([]), /No plans yet/);
+    const plan = createPlan("Audit me", { dir, caller: { session: "s1", actor: "cos" } });
+    appendStep(plan.id, "One", dir, { session: "s1", actor: "cos" });
+    appendStep(plan.id, "Two", dir, { session: "s2", actor: "plan-manager" });
+    setStepState(plan.id, 1, "done", dir, { session: "s2", actor: "plan-manager" });
+    const stats = planStats(plan.id, dir);
+    assert.equal(stats.writes, 4);
+    assert.equal(stats.sessions, 2);
+    assert.equal(stats.done, 1);
+    assert.equal(stats.total, 2);
+    assert.equal(stats.daysOpen, 0);
+    assert.match(formatStats([stats]), /writes 4 · sessions 2 · steps 1\/2 done/);
+    assert.match(formatList(listPlans({ dir }), dir), /next: 2\. Two · 4 write\(s\)/);
+    assert.equal(allPlanStats({ dir }).length, 1);
   } finally {
-    rmSync(r, { recursive: true, force: true });
+    done(dir);
+  }
+});
+
+test("the journal rebuilds a deleted database, and replaying twice changes nothing", () => {
+  const dir = store();
+  try {
+    const created = createPlan("Rebuild me", { goal: "survive", dir, caller: { session: "s1", actor: "cos" } });
+    appendStep(created.id, "Step one", dir, { session: "s1", actor: "cos" });
+    setStepState(created.id, 1, "done", dir, { session: "s1", actor: "cos" });
+    addNote(created.id, "a note", dir, { session: "s1", actor: "cos" });
+    const before = planStats(created.id, dir);
+
+    closeStore(dir);
+    unlinkSync(path.join(dir, "plans.sqlite"));
+    assert.equal(replayJournal(dir), 4);
+
+    const after = planStats(created.id, dir);
+    assert.equal(after.writes, before.writes);
+    assert.equal(after.sessions, before.sessions);
+    assert.equal(after.done, 1);
+    assert.equal(getPlan(created.id, dir).notes.length, 1);
+    assert.equal(replayJournal(dir), 0);
+    assert.equal(planStats(created.id, dir).writes, 4);
+  } finally {
+    done(dir);
+  }
+});
+
+test("an empty store lists nothing instead of failing", () => {
+  const dir = store();
+  try {
+    assert.match(formatList([], dir), /No plans yet/);
+    assert.match(formatStats([]), /No plans yet/);
+    assert.equal(replayJournal(dir), 0);
+  } finally {
+    done(dir);
   }
 });

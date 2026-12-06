@@ -1,48 +1,73 @@
-// The plan store: one folder per plan, a canonical plan.json, an append-only
-// history.jsonl, and a rendered PLAN.md. Pure file I/O — no model, no network.
+// The plan store: SQLite is the working truth, journal.jsonl is the durable record.
 //
-// Every other entry point (the /plan slash command and scripts/plan.ts) calls
-// these functions, so the store has exactly one writer.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+// Every mutation is one journal event. The same `applyEvent` runs when the file
+// is replayed, so a lost plans.sqlite is rebuilt from the journal line by line.
+// No entry point writes SQL of its own: /plan and scripts/plan.ts both call here.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { openPlanDb, storeDir } from "./db.ts";
 
 export type PlanStatus = "active" | "paused" | "closed";
 export type StepState = "todo" | "doing" | "done";
 
 export interface Step {
-  id: number;
+  ordinal: number;
   text: string;
   state: StepState;
+  created: string;
   updated: string;
 }
 
-export interface PlanEvent {
+export interface Note {
   at: string;
-  kind: string;
   text: string;
 }
 
 export interface Plan {
   id: string;
   title: string;
-  status: PlanStatus;
   goal: string;
+  status: PlanStatus;
   created: string;
   updated: string;
+  closed: string | null;
   steps: Step[];
-  notes: PlanEvent[];
-  history: PlanEvent[];
+  notes: Note[];
+}
+
+export interface PlanStats {
+  id: string;
+  title: string;
+  status: PlanStatus;
+  created: string;
+  updated: string;
+  daysOpen: number;
+  writes: number;
+  sessions: number;
+  done: number;
+  total: number;
+}
+
+export interface Caller {
+  /** Session that issued the write; new session, new row in `sessions` stats. */
+  session?: string;
+  /** `cos`, `plan-manager`, `cli` — whoever ran the verb. */
+  actor?: string;
 }
 
 export class PlanError extends Error {}
 
-/** `~/.pi/agent-plan-manager/plan-manager/plans`, overridable for tests. */
-export function plansRoot(override?: string): string {
-  if (override) return override;
-  const fromEnv = process.env.PI_PLAN_ROOT;
-  if (fromEnv && fromEnv.trim() !== "") return fromEnv;
-  return path.join(import.meta.dirname, "..", "plans");
+interface PlanEvent {
+  at: string;
+  plan_id: string;
+  session_id: string;
+  actor: string;
+  verb: string;
+  detail: string;
 }
+
+const DBS = new Map<string, DatabaseSync>();
 
 function now(): string {
   return new Date().toISOString();
@@ -50,6 +75,178 @@ function now(): string {
 
 function day(iso: string): string {
   return iso.slice(0, 10);
+}
+
+function dbFor(dir: string): DatabaseSync {
+  const cached = DBS.get(dir);
+  if (cached) return cached;
+  const db = openPlanDb(dir);
+  DBS.set(dir, db);
+  return db;
+}
+
+/** Tests open many stores; close them so WAL files do not pile up. */
+export function closeStore(dir: string): void {
+  const db = DBS.get(dir);
+  if (!db) return;
+  db.close();
+  DBS.delete(dir);
+}
+
+export function journalPath(dir: string): string {
+  return path.join(dir, "journal.jsonl");
+}
+
+function caller(meta: Caller = {}): { session: string; actor: string } {
+  return {
+    session: (meta.session ?? process.env.PI_SESSION_ID ?? `pid-${process.pid}`).trim(),
+    actor: (meta.actor ?? process.env.PI_PLAN_ACTOR ?? "plan-manager").trim(),
+  };
+}
+
+function journalLines(dir: string): number {
+  const file = journalPath(dir);
+  if (!existsSync(file)) return 0;
+  const text = readFileSync(file, "utf8");
+  return text === "" ? 0 : text.split("\n").filter((line) => line.trim() !== "").length;
+}
+
+/** One event → database rows. Used live and during replay; never appends to the journal. */
+function applyEvent(db: DatabaseSync, event: PlanEvent, lineNo: number): void {
+  const detail = event.detail === "" ? {} : (JSON.parse(event.detail) as Record<string, unknown>);
+  const text = (key: string): string => (typeof detail[key] === "string" ? (detail[key] as string) : "");
+  const num = (key: string): number => (typeof detail[key] === "number" ? (detail[key] as number) : 0);
+
+  if (event.verb === "new") {
+    db.prepare(
+      "INSERT INTO plans (id, title, goal, status, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?)",
+    ).run(event.plan_id, text("title"), text("goal"), event.at, event.at);
+  } else if (event.verb === "append") {
+    const row = db.prepare("SELECT COALESCE(MAX(ordinal), 0) AS n FROM steps WHERE plan_id = ?").get(event.plan_id) as {
+      n: number;
+    };
+    db.prepare("INSERT INTO steps (plan_id, ordinal, text, state, created_at, updated_at) VALUES (?, ?, ?, 'todo', ?, ?)").run(
+      event.plan_id,
+      row.n + 1,
+      text("text"),
+      event.at,
+      event.at,
+    );
+    db.prepare("UPDATE plans SET updated_at = ? WHERE id = ?").run(event.at, event.plan_id);
+  } else if (event.verb === "state") {
+    db.prepare("UPDATE steps SET state = ?, updated_at = ? WHERE plan_id = ? AND ordinal = ?").run(
+      text("state"),
+      event.at,
+      event.plan_id,
+      num("ordinal"),
+    );
+    db.prepare("UPDATE plans SET updated_at = ? WHERE id = ?").run(event.at, event.plan_id);
+  } else if (event.verb === "note") {
+    db.prepare("INSERT INTO notes (plan_id, at, text) VALUES (?, ?, ?)").run(event.plan_id, event.at, text("text"));
+    db.prepare("UPDATE plans SET updated_at = ? WHERE id = ?").run(event.at, event.plan_id);
+  } else if (event.verb === "pause") {
+    db.prepare("UPDATE plans SET status = 'paused', updated_at = ? WHERE id = ?").run(event.at, event.plan_id);
+  } else if (event.verb === "resume") {
+    db.prepare("UPDATE plans SET status = 'active', updated_at = ? WHERE id = ?").run(event.at, event.plan_id);
+  } else if (event.verb === "close") {
+    db.prepare("UPDATE plans SET status = 'closed', closed_at = ?, updated_at = ? WHERE id = ?").run(
+      event.at,
+      event.at,
+      event.plan_id,
+    );
+    if (text("summary") !== "") {
+      db.prepare("INSERT INTO notes (plan_id, at, text) VALUES (?, ?, ?)").run(event.plan_id, event.at, text("summary"));
+    }
+  } else {
+    throw new PlanError(`unknown journal verb "${event.verb}"`);
+  }
+
+  db.prepare(
+    "INSERT INTO interactions (plan_id, session_id, actor, verb, detail, at) VALUES (?, ?, ?, ?, ?, ?)",
+  ).run(event.plan_id, event.session_id, event.actor, event.verb, event.detail, event.at);
+  db.prepare("INSERT OR REPLACE INTO journal (line_no, at, plan_id, session_id, actor, verb, detail) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+    lineNo,
+    event.at,
+    event.plan_id,
+    event.session_id,
+    event.actor,
+    event.verb,
+    event.detail,
+  );
+}
+
+/** Replay journal lines the database has not applied yet. Returns how many were applied. */
+export function replayJournal(dir: string = storeDir()): number {
+  const file = journalPath(dir);
+  if (!existsSync(file)) return 0;
+  const db = dbFor(dir);
+  const lines = readFileSync(file, "utf8")
+    .split("\n")
+    .filter((line) => line.trim() !== "");
+  const applied = (db.prepare("SELECT COALESCE(MAX(line_no), 0) AS n FROM journal").get() as { n: number }).n;
+  let count = 0;
+  for (let index = applied; index < lines.length; index += 1) {
+    const event = JSON.parse(lines[index]) as PlanEvent;
+    db.exec("BEGIN");
+    try {
+      applyEvent(db, event, index + 1);
+      db.exec("COMMIT");
+      count += 1;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw new PlanError(`journal line ${index + 1} is unreadable (${(error as Error).message})`);
+    }
+  }
+  return count;
+}
+
+function readPlan(db: DatabaseSync, id: string): Plan {
+  const row = db.prepare("SELECT * FROM plans WHERE id = ?").get(id) as
+    | { id: string; title: string; goal: string; status: PlanStatus; created_at: string; updated_at: string; closed_at: string | null }
+    | undefined;
+  if (!row) throw new PlanError(`no plan "${id}"`);
+  const steps = db.prepare("SELECT ordinal, text, state, created_at, updated_at FROM steps WHERE plan_id = ? ORDER BY ordinal").all(id) as {
+    ordinal: number;
+    text: string;
+    state: StepState;
+    created_at: string;
+    updated_at: string;
+  }[];
+  const notes = db.prepare("SELECT at, text FROM notes WHERE plan_id = ? ORDER BY at, id").all(id) as { at: string; text: string }[];
+  return {
+    id: row.id,
+    title: row.title,
+    goal: row.goal,
+    status: row.status,
+    created: row.created_at,
+    updated: row.updated_at,
+    closed: row.closed_at,
+    steps: steps.map((s) => ({ ordinal: s.ordinal, text: s.text, state: s.state, created: s.created_at, updated: s.updated_at })),
+    notes,
+  };
+}
+
+/** Persist one event, then rewrite that plan's rendered view. */
+function commit(dir: string, event: PlanEvent): Plan {
+  const db = dbFor(dir);
+  const lineNo = journalLines(dir) + 1;
+  appendFileSync(journalPath(dir), `${JSON.stringify(event)}\n`, "utf8");
+  db.exec("BEGIN");
+  try {
+    applyEvent(db, event, lineNo);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error instanceof PlanError ? error : new PlanError((error as Error).message);
+  }
+  return writeView(dir, readPlan(db, event.plan_id));
+}
+
+function writeView(dir: string, plan: Plan): Plan {
+  const folder = path.join(dir, plan.id);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(path.join(folder, "PLAN.md"), `${renderPlan(plan)}\n`, "utf8");
+  return plan;
 }
 
 export function slugify(title: string): string {
@@ -63,166 +260,198 @@ export function slugify(title: string): string {
   return slug === "" ? "plan" : slug;
 }
 
-function planDir(root: string, id: string): string {
-  return path.join(root, id);
-}
-
-function planFile(root: string, id: string): string {
-  return path.join(planDir(root, id), "plan.json");
-}
-
-function readPlanFile(root: string, id: string): Plan {
-  const file = planFile(root, id);
-  if (!existsSync(file)) throw new PlanError(`no plan "${id}"`);
-  try {
-    return JSON.parse(readFileSync(file, "utf8")) as Plan;
-  } catch (error) {
-    throw new PlanError(`plan "${id}" has an unreadable plan.json (${(error as Error).message})`);
-  }
-}
-
-/** Ids on disk, newest first. Broken folders are skipped rather than fatal. */
-export function planIds(root: string = plansRoot()): string[] {
-  if (!existsSync(root)) return [];
-  const found: { id: string; updated: string }[] = [];
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    try {
-      const plan = readPlanFile(root, entry.name);
-      found.push({ id: plan.id, updated: plan.updated });
-    } catch {
-      // A folder without a readable plan.json is not a plan.
-    }
-  }
-  return found.sort((a, b) => b.updated.localeCompare(a.updated)).map((p) => p.id);
+export function planIds(dir: string = storeDir()): string[] {
+  const db = dbFor(dir);
+  return (db.prepare("SELECT id FROM plans ORDER BY updated_at DESC").all() as { id: string }[]).map((row) => row.id);
 }
 
 /** Exact id, else a unique prefix. Ambiguity and misses are errors, never guesses. */
-export function resolvePlan(root: string, token: string): Plan {
+export function resolvePlan(dir: string, token: string): Plan {
   const wanted = token.trim();
   if (wanted === "") throw new PlanError("which plan? give an id (see /plan list)");
-  const ids = planIds(root);
-  if (ids.includes(wanted)) return readPlanFile(root, wanted);
-  const matches = ids.filter((id) => id.startsWith(wanted));
-  if (matches.length === 1) return readPlanFile(root, matches[0]);
+  const db = dbFor(dir);
+  if (db.prepare("SELECT 1 FROM plans WHERE id = ?").get(wanted)) return readPlan(db, wanted);
+  const matches = planIds(dir).filter((id) => id.startsWith(wanted));
+  if (matches.length === 1) return readPlan(db, matches[0]);
   if (matches.length === 0) throw new PlanError(`no plan matches "${wanted}"`);
   throw new PlanError(`"${wanted}" is ambiguous: ${matches.join(", ")}`);
 }
 
-function save(plan: Plan, root: string, events: PlanEvent[] = []): Plan {
-  plan.updated = now();
-  plan.history.push(...events);
-  const dir = planDir(root, plan.id);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(planFile(root, plan.id), `${JSON.stringify(plan, null, 2)}\n`, "utf8");
-  writeFileSync(path.join(dir, "PLAN.md"), `${renderPlan(plan)}\n`, "utf8");
-  if (events.length > 0) {
-    appendFileSync(path.join(dir, "history.jsonl"), events.map((e) => JSON.stringify(e)).join("\n") + "\n", "utf8");
-  }
-  return plan;
-}
-
-export function createPlan(title: string, options: { goal?: string; status?: PlanStatus; root?: string } = {}): Plan {
+export function createPlan(title: string, options: { goal?: string; dir?: string; caller?: Caller } = {}): Plan {
   const clean = title.trim();
   if (clean === "") throw new PlanError("a plan needs a title");
-  const root = plansRoot(options.root);
-  mkdirSync(root, { recursive: true });
+  const dir = options.dir ?? storeDir();
+  replayJournal(dir);
   const base = slugify(clean);
+  const taken = new Set(planIds(dir));
   let id = base;
-  for (let n = 2; existsSync(planDir(root, id)); n += 1) id = `${base}-${n}`;
-  const at = now();
-  const plan: Plan = {
-    id,
-    title: clean,
-    status: options.status ?? "active",
-    goal: (options.goal ?? "").trim(),
-    created: at,
-    updated: at,
-    steps: [],
-    notes: [],
-    history: [],
-  };
-  return save(plan, root, [{ at, kind: "start", text: `Started "${clean}".` }]);
+  for (let n = 2; taken.has(id); n += 1) id = `${base}-${n}`;
+  const who = caller(options.caller);
+  return commit(dir, {
+    at: now(),
+    plan_id: id,
+    session_id: who.session,
+    actor: who.actor,
+    verb: "new",
+    detail: JSON.stringify({ title: clean, goal: (options.goal ?? "").trim() }),
+  });
 }
 
-export function listPlans(options: { all?: boolean; root?: string } = {}): Plan[] {
-  const root = plansRoot(options.root);
-  return planIds(root)
-    .map((id) => readPlanFile(root, id))
-    .filter((plan) => options.all === true || plan.status !== "closed");
+export function listPlans(options: { all?: boolean; dir?: string } = {}): Plan[] {
+  const dir = options.dir ?? storeDir();
+  const db = dbFor(dir);
+  const rows = db
+    .prepare("SELECT id FROM plans WHERE ? = 1 OR status <> 'closed' ORDER BY updated_at DESC")
+    .all(options.all === true ? 1 : 0) as { id: string }[];
+  return rows.map((row) => readPlan(db, row.id));
 }
 
-export function getPlan(token: string, root: string = plansRoot()): Plan {
-  return resolvePlan(root, token);
+export function getPlan(token: string, dir: string = storeDir()): Plan {
+  return resolvePlan(dir, token);
 }
 
-export function appendStep(token: string, text: string, root: string = plansRoot()): Plan {
-  const plan = resolvePlan(root, token);
+export function appendStep(token: string, text: string, dir: string = storeDir(), meta: Caller = {}): Plan {
+  const plan = resolvePlan(dir, token);
   const clean = text.trim();
   if (clean === "") throw new PlanError("what should be appended? give the step text");
   if (plan.status === "closed") throw new PlanError(`plan "${plan.id}" is closed; resume it or open a new one`);
-  const at = now();
-  const id = plan.steps.reduce((max, step) => Math.max(max, step.id), 0) + 1;
-  plan.steps.push({ id, text: clean, state: "todo", updated: at });
-  return save(plan, root, [{ at, kind: "append", text: `${id}. ${clean}` }]);
+  const who = caller(meta);
+  return commit(dir, {
+    at: now(),
+    plan_id: plan.id,
+    session_id: who.session,
+    actor: who.actor,
+    verb: "append",
+    detail: JSON.stringify({ text: clean }),
+  });
 }
 
-export function setStepState(token: string, index: number, state: StepState, root: string = plansRoot()): Plan {
-  const plan = resolvePlan(root, token);
-  const step = plan.steps.find((s) => s.id === index);
-  if (!step) throw new PlanError(`plan "${plan.id}" has no step ${index}`);
-  const at = now();
-  step.state = state;
-  step.updated = at;
-  return save(plan, root, [{ at, kind: state === "done" ? "done" : state, text: `${step.id}. ${step.text}` }]);
+export function setStepState(token: string, ordinal: number, state: StepState, dir: string = storeDir(), meta: Caller = {}): Plan {
+  const plan = resolvePlan(dir, token);
+  const step = plan.steps.find((s) => s.ordinal === ordinal);
+  if (!step) throw new PlanError(`plan "${plan.id}" has no step ${ordinal}`);
+  const who = caller(meta);
+  return commit(dir, {
+    at: now(),
+    plan_id: plan.id,
+    session_id: who.session,
+    actor: who.actor,
+    verb: "state",
+    detail: JSON.stringify({ ordinal, state }),
+  });
 }
 
-export function addNote(token: string, text: string, root: string = plansRoot()): Plan {
-  const plan = resolvePlan(root, token);
+export function addNote(token: string, text: string, dir: string = storeDir(), meta: Caller = {}): Plan {
+  const plan = resolvePlan(dir, token);
   const clean = text.trim();
   if (clean === "") throw new PlanError("what is the note? give its text");
-  const at = now();
-  const event: PlanEvent = { at, kind: "note", text: clean };
-  plan.notes.push(event);
-  return save(plan, root, [event]);
+  const who = caller(meta);
+  return commit(dir, {
+    at: now(),
+    plan_id: plan.id,
+    session_id: who.session,
+    actor: who.actor,
+    verb: "note",
+    detail: JSON.stringify({ text: clean }),
+  });
 }
 
-export function pausePlan(token: string, reason = "", root: string = plansRoot()): Plan {
-  const plan = resolvePlan(root, token);
+export function pausePlan(token: string, reason = "", dir: string = storeDir(), meta: Caller = {}): Plan {
+  const plan = resolvePlan(dir, token);
   if (plan.status === "closed") throw new PlanError(`plan "${plan.id}" is closed; resume it first`);
-  const at = now();
-  plan.status = "paused";
-  const why = reason.trim();
-  return save(plan, root, [{ at, kind: "pause", text: why === "" ? "Paused." : `Paused: ${why}` }]);
+  const who = caller(meta);
+  return commit(dir, {
+    at: now(),
+    plan_id: plan.id,
+    session_id: who.session,
+    actor: who.actor,
+    verb: "pause",
+    detail: JSON.stringify({ reason: reason.trim() }),
+  });
 }
 
-export function resumePlan(token: string, note = "", root: string = plansRoot()): Plan {
-  const plan = resolvePlan(root, token);
+export function resumePlan(token: string, note = "", dir: string = storeDir(), meta: Caller = {}): Plan {
+  const plan = resolvePlan(dir, token);
   if (plan.status === "closed") throw new PlanError(`plan "${plan.id}" is closed; open a new plan instead`);
-  const at = now();
-  plan.status = "active";
-  const text = note.trim();
-  return save(plan, root, [{ at, kind: "resume", text: text === "" ? "Resumed." : `Resumed: ${text}` }]);
+  const who = caller(meta);
+  return commit(dir, {
+    at: now(),
+    plan_id: plan.id,
+    session_id: who.session,
+    actor: who.actor,
+    verb: "resume",
+    detail: JSON.stringify({ note: note.trim() }),
+  });
 }
 
-export function closePlan(token: string, summary = "", root: string = plansRoot()): Plan {
-  const plan = resolvePlan(root, token);
+export function closePlan(token: string, summary = "", dir: string = storeDir(), meta: Caller = {}): Plan {
+  const plan = resolvePlan(dir, token);
   if (plan.status === "closed") throw new PlanError(`plan "${plan.id}" is already closed`);
-  const at = now();
-  plan.status = "closed";
-  const text = summary.trim();
-  if (text !== "") plan.notes.push({ at, kind: "close", text });
-  return save(plan, root, [{ at, kind: "close", text: text === "" ? "Closed." : `Closed: ${text}` }]);
+  const who = caller(meta);
+  return commit(dir, {
+    at: now(),
+    plan_id: plan.id,
+    session_id: who.session,
+    actor: who.actor,
+    verb: "close",
+    detail: JSON.stringify({ summary: summary.trim() }),
+  });
 }
 
-/** Markdown view written to PLAN.md and printed by /plan show. */
+/** Days since the plan started, frozen at close for a closed plan. */
+export function planStats(token: string, dir: string = storeDir()): PlanStats {
+  const plan = resolvePlan(dir, token);
+  const db = dbFor(dir);
+  const counts = db
+    .prepare(
+      `SELECT (SELECT COUNT(*) FROM interactions WHERE plan_id = ?) AS writes,
+              (SELECT COUNT(DISTINCT session_id) FROM interactions WHERE plan_id = ?) AS sessions`,
+    )
+    .get(plan.id, plan.id) as { writes: number; sessions: number };
+  return { ...statsRow(plan), ...counts };
+}
+
+export function allPlanStats(options: { all?: boolean; dir?: string } = {}): PlanStats[] {
+  return listPlans(options).map((plan) => planStats(plan.id, options.dir ?? storeDir()));
+}
+
+function statsRow(plan: Plan): Omit<PlanStats, "writes" | "sessions"> {
+  const reference = plan.closed ?? new Date().toISOString();
+  const days = Math.max(0, Math.floor((Date.parse(reference) - Date.parse(plan.created)) / 86_400_000));
+  return {
+    id: plan.id,
+    title: plan.title,
+    status: plan.status,
+    created: plan.created,
+    updated: plan.updated,
+    daysOpen: days,
+    done: plan.steps.filter((s) => s.state === "done").length,
+    total: plan.steps.length,
+  };
+}
+
+export function formatStats(stats: PlanStats[]): string {
+  if (stats.length === 0) return "No plans yet. Start one with /plan new <title>";
+  return stats
+    .map((s) => {
+      const perStep = s.done === 0 ? "—" : (s.writes / s.done).toFixed(1);
+      return [
+        `${s.id} · ${s.status} · ${s.daysOpen} day(s) open · last edit ${day(s.updated)}`,
+        `  writes ${s.writes} · sessions ${s.sessions} · steps ${s.done}/${s.total} done · ${perStep} writes per done step`,
+        `  ${s.title}`,
+      ].join("\n");
+    })
+    .join("\n\n");
+}
+
+/** Markdown view written to plans/<id>/PLAN.md and printed by /plan show. */
 export function renderPlan(plan: Plan): string {
   const done = plan.steps.filter((s) => s.state === "done").length;
   const lines: string[] = [
     `# ${plan.title}`,
     "",
     `**Id:** \`${plan.id}\` · **Status:** ${plan.status} · **Steps:** ${done}/${plan.steps.length} done`,
-    `**Created:** ${day(plan.created)} · **Updated:** ${day(plan.updated)}`,
+    `**Created:** ${day(plan.created)} · **Updated:** ${day(plan.updated)}${plan.closed ? ` · **Closed:** ${day(plan.closed)}` : ""}`,
     "",
     "## Goal",
     "",
@@ -238,32 +467,28 @@ export function renderPlan(plan: Plan): string {
   if (plan.steps.length === 0) lines.push("_No steps yet._");
   for (const step of plan.steps) {
     const box = step.state === "done" ? "[x]" : step.state === "doing" ? "[-]" : "[ ]";
-    lines.push(`- ${box} ${step.id}. ${step.text}`);
+    lines.push(`- ${box} ${step.ordinal}. ${step.text}`);
   }
   lines.push("", "## Notes", "");
   if (plan.notes.length === 0) lines.push("_No notes yet._");
   for (const note of plan.notes) lines.push(`- ${day(note.at)} · ${note.text}`);
-  lines.push("", "## Timeline", "");
-  for (const event of plan.history) lines.push(`- ${event.at} · ${event.kind} · ${event.text}`);
   return lines.join("\n");
 }
 
-/** One line per plan for /plan list. */
-export function formatList(plans: Plan[]): string {
+/** One line per plan for /plan list, with the write count from the audit table. */
+export function formatList(plans: Plan[], dir: string = storeDir()): string {
   if (plans.length === 0) return "No plans yet. Start one with /plan new <title>";
-  const rows = plans.map((plan) => {
-    const done = plan.steps.filter((s) => s.state === "done").length;
-    const next = plan.steps.find((s) => s.state !== "done");
-    return {
-      status: plan.status.padEnd(6),
-      id: plan.id.padEnd(28),
-      steps: `${done}/${plan.steps.length}`.padEnd(6),
-      updated: day(plan.updated),
-      title: plan.title,
-      next: next ? `next: ${next.id}. ${next.text}` : "no open steps",
-    };
-  });
-  return rows
-    .map((r) => `${r.status} ${r.id} ${r.steps} ${r.updated}  ${r.title}\n         ${r.next}`)
+  const db = dbFor(dir);
+  const writes = db.prepare("SELECT COUNT(*) AS n FROM interactions WHERE plan_id = ?");
+  return plans
+    .map((plan) => {
+      const done = plan.steps.filter((s) => s.state === "done").length;
+      const next = plan.steps.find((s) => s.state !== "done");
+      const count = (writes.get(plan.id) as { n: number }).n;
+      return [
+        `${plan.status.padEnd(6)} ${plan.id.padEnd(28)} ${`${done}/${plan.steps.length}`.padEnd(5)} ${day(plan.updated)}  ${plan.title}`,
+        `         next: ${next ? `${next.ordinal}. ${next.text}` : "no open steps"} · ${count} write(s)`,
+      ].join("\n");
+    })
     .join("\n");
 }
