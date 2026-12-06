@@ -1,7 +1,7 @@
 {
   "_readme": "get-last-session-id: the last pi session (id + path) and, if 'interactions' > 0, that many me->you exchanges after it. CLI flags override this file.",
   "_interactions": "0 = session only, no interactions. Any other number = that many exchanges. Factory default 1.",
-  "interactions": 1,
+  "interactions": 3,
   "include_timestamps": true,
   "header_style": "markdown",
   "_session": "null = newest session in the agent home; or an absolute path to a .jsonl",
