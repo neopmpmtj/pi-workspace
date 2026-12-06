@@ -51,6 +51,7 @@ RECALL = {"enabled": True, "last-n-interactions": 2, "maxChars": 900}
     "agent-tasks-agent/tasks-agent",
     "agent-gog-workspace-agents/sm-google-workspace/sm-google-workspace",
     "agent-audio-creator/audio-creator",
+    "agent-plan-manager/plan-manager",
   ]) {
     const dir = path.join(root, homePath);
     await mkdir(dir, { recursive: true });

@@ -145,3 +145,8 @@ file-dedupe work.
       wrong the moment either file is sourced by hand.
 - [ ] Host notes claim pi `1.5.0` in two places (`/home/pmpmt/AGENTS.md:29` and `:79`); the runtime
       is `1.7.0`. Update the untracked host file and re-check the "devDeps must match" line.
+- [ ] Plan-mode exclusivity: when `promptBuild` selects `6-Plan`, CoS should route the turn to
+      plan-manager instead of answering itself — the same before-turn hook shape as the calendar
+      and reminder nodes, with the CLI's `[FAIL]` relayed rather than a mode claimed. Closes when a
+      plan-mode message in CoS lands as a plan-manager turn (store shows the new plan) with CoS
+      running no model turn of its own.

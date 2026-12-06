@@ -62,6 +62,7 @@ RECALL = {"enabled": True, "last-n-interactions": 2, "maxChars": 900}
     "agent-tasks-agent/tasks-agent",
     "agent-gog-workspace-agents/sm-google-workspace/sm-google-workspace",
     "agent-audio-creator/audio-creator",
+    "agent-plan-manager/plan-manager",
   ]) {
     homes[home] = { defaultProvider: "deepseek", defaultModel: "deepseek-flash", defaultThinkingLevel: "low", defaultTools: [] };
   }
@@ -246,7 +247,7 @@ describe("pi-config", () => {
       assert.equal(plane.gates.length, 7);
       assert.equal(plane.inputPhrase.append1, "hello");
       assert.equal(plane.promptBuild.options.length, promptBuildOptions.length);
-      assert.equal(plane.agents.length, 6);
+      assert.equal(plane.agents.length, 7);
 
       const text = await run(root, ["list"]);
       assert.match(text.out.join("\n"), /reminderNode\s+enabled=true/);

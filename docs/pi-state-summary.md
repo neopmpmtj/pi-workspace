@@ -30,7 +30,7 @@ They overlap. They are allowed to differ.
 - COS itself is on the settings list only (it is the caller, not a sibling).
 - **lan-agent** is roster-only (own repo, gitignored here).
 - **template-new-agent** is `"publish": false` — on neither list.
-- image-describer, web-master, tasks-agent, sm-google-workspace and audio-creator are on both.
+- image-describer, web-master, tasks-agent, plan-manager, sm-google-workspace and audio-creator are on both.
 - **keep-agent** and **keep-cli** were removed on 2026-11-07 and must not be restored. Port `:8790` is unused.
 
 Adding a sibling: `fetch:publications`, then a row in `control/agents.ts` if it should appear on `:8786`.
@@ -61,12 +61,13 @@ Gates in `config.json`: `modeSwitch`, `lessThanInputWords`, `inputContainsPath` 
 | image-describer | `agent-image-describer/image-describer` | `pi-image-describer` | `:8788` (Vite UI `:5173`) |
 | web-master | `agent-web-master/web-master` | `pi-web-master` | `:8789` |
 | tasks-agent | `agent-tasks-agent/tasks-agent` | `pi-tasks-agent` | `:8791` |
+| plan-manager | `agent-plan-manager/plan-manager` | `pi-plan-manager` | none (deterministic `/plan` verbs over `plans/<id>/`) |
 | sm-google-workspace | `agent-gog-workspace-agents/sm-google-workspace/sm-google-workspace` | `pi-sm-google-workspace` | none |
 | audio-creator | `agent-audio-creator/audio-creator` | `pi-audio-creator` | none (no dashboard); renders WAV cues through `apps-scripts/make-tone-ding` |
 | template-new-agent | `agent-template-new-agent/template-new-agent` | `pi-template-new-agent` (seed, not a live sibling) | default `:8792` if you run it |
 | lan-agent | `agent-lan-agent/lan-agent` (not in this git) | `pi-lan-agent` | none |
 
-Each sibling container has its own `.env`, `PI_CODING_AGENT_DIR`, and `logs/ledger.sqlite`; COS itself uses `~/.pi/agent/.env` and `~/.pi/agent/logs/ledger.sqlite`. COS delegates with `cd <home> && <launcher> -p "<defaultPrompt>"`. Web-master default is `/ask`. Google Workspace and lan-agent use a plain-language chat turn so they have tools.
+Each sibling container has its own `.env`, `PI_CODING_AGENT_DIR`, and `logs/ledger.sqlite`; COS itself uses `~/.pi/agent/.env` and `~/.pi/agent/logs/ledger.sqlite`. COS delegates with `cd <home> && <launcher> -p "<defaultPrompt>"`. Web-master default is `/ask`. Google Workspace and lan-agent use a plain-language chat turn so they have tools. Plan-manager defaults to `/plan`, which writes its store with no model turn.
 
 ---
 

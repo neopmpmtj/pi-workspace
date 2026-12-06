@@ -93,6 +93,7 @@ agent-gog-workspace-agents/sm-google-workspace/sm-google-workspace/settings.json
 agent-image-describer/image-describer/settings.json
 agent-audio-creator/audio-creator/settings.json
 agent-template-new-agent/template-new-agent/settings.json
+agent-plan-manager/plan-manager/settings.json
 #
 # Telegram bot config + bridge runtime state, at any depth
 **/telegram.json
