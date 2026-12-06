@@ -5,7 +5,7 @@ three control-plane CLI calls, with no classifier and no decision node in the pa
 
 ## What a mode is here
 
-A mode is the enabled option of **`promptBuild`** in `~/.pi/prompt-build-config.json`, the
+A mode is the option named by **`SELECTED`** in `~/.pi/prompt_build_config.py`, the
 session-level layer: the selected option contributes one section to the system prompt
 (`before_agent_start` → `sections.prompt_build`). Names live in `control/prompt-build-options.ts`:
 
@@ -16,29 +16,54 @@ session-level layer: the selected option contributes one section to the system p
 | `3-Work` | work |
 | `4-Automatic` | left blank for the agent to drive |
 | `5-Research` | research; prompt left blank until filled |
-| `6-Plan` | plan first: steps, files, risks, then wait for approval |
+| `6-Plan` | structured design session: read-back → questions → options → data → stack → steps → gaps → menu; no code, no writes, `go` to start |
 
-```json
-"promptBuild": { "enabled": true,
-  "1-Personal":    { "enabled": true, "prompt": "…", "config": {} },
-  "2-Development": { "enabled": false, "prompt": "", "config": {} },
-  "3-Work":        { "enabled": false, "prompt": "", "config": {} },
-  "4-Automatic":   { "enabled": false, "prompt": "", "config": {} },
-  "5-Research":    { "enabled": false, "prompt": "", "config": {} },
-  "6-Plan":        { "enabled": false, "prompt": "", "config": {} } }
+```python
+ENABLED = True              # the section is on
+SELECTED = "1-Personal"     # exactly one of MODES; "" = none
+
+MODES = {
+    "1-Personal":    {"prompt": "…", "config": {}},
+    "2-Development": {"prompt": "", "config": {}},
+    "3-Work":        {"prompt": "", "config": {}},
+    "4-Automatic":   {"prompt": "", "config": {}},
+    "5-Research":    {"prompt": "", "config": {}},
+    "6-Plan":        {"prompt": "plan first, then wait for approval", "config": {}},
+}
 ```
 
-Exactly one option is on while the section is on. `promptBuild.enabled: false` means the
-section is off; the option flags still record which mode is selected, and the answer says so.
-A live file that predates `5-Research` still reads (the missing option shows as off). The next
-`pi-config` or `:8786` write stores it.
+One mode is selected by construction — there is no "two options on" state to resolve. `ENABLED
+= False` means the section is off; `SELECTED` still records the mode, and the answer says so.
+A mode missing from `MODES` still lists (as off) in `pi-config` and the site, because the known
+names come from `control/prompt-build-options.ts`. Only `ENABLED` and `SELECTED` are written by
+tooling, as single-line replacements; prompts and comments are yours to edit by hand, and
+`pi-config set promptBuild.<mode>.prompt` refuses with a pointer to the file.
+
+### What `6-Plan` promises (the contract in its prompt)
+
+Eight numbered blocks, in order, only as many per turn as were asked for: **1 READ-BACK**
+(one line, corrected first) · **2 QUESTIONS** (max 3, each with an 8-word `why`) · **3 OPTIONS**
+(trade-off per option, a stated preference) · **4 DATA** (record sketch + edge cases, only when
+something is stored) · **5 STACK** (chosen vs rejected, with the reason) · **6 STEPS** (what is
+touched, how the user sees it worked) · **7 GAPS** (what is unsaid and what breaks) · **8 MENU**
+(`keep 2,4 · drop 1 · next 4 · go`).
+
+Teeth: no code of any kind (no SQL, no pseudo-code), read-only, ~25 lines a turn, pushback in one
+line when an angle is missing, agreed items announced when they change, and work starts only on
+`go`. The data probe (what is one record, who writes it, what is asked later, one writer or many,
+edge cases) fires whenever the project stores anything, and ends in a numbered storage menu:
+SQLite · Postgres · CSV/Excel · Google Sheets · JSONL · files. The stack probe covers surface,
+host (and what happens when that host sleeps), reuse before new, and schedule.
+
+Edit the text in `prompt_build_config.py` (`MODES["6-Plan"]["prompt"]`); it takes effect on the
+next turn.
 
 **`normal` and `advanced` are not modes.** They belong to `inputPhrase` in
 `~/.pi/input-phrase-config.json`, a per-turn feature that appends a phrase to each typed
 message. The mode switch does not touch it, and the phrase appenders skip the machine-generated
 acknowledgement.
 
-`option1..option4` and the old `personal` key are gone from the config; `personal`'s prompt
+`option1..option4` and the old `personal` key are gone; `personal`'s prompt
 moved to `1-Personal`, so the active mode and what it injects did not change.
 
 ## Where it sits
@@ -199,7 +224,7 @@ Two checks were run on 2026-11-07 against the live code:
    Done — mode is now 3-Work.
    ```
 
-   and the copied `prompt-build-config.json` really had `3-Work` on. A Portuguese request
+   and the copied `prompt_build_config.py` really had `SELECTED = "3-Work"`. A Portuguese request
    ("muda o teu modo para personal") switched it back. The same setup with a broken CLI (a
    config file missing) answered "It did not change — the CLI reported: `[FAIL] Cannot read
    input-phrase-config.json.`" — the anti-false-positive path, end to end.

@@ -1,17 +1,19 @@
-// The selected prompt-build option becomes one section of the system prompt.
+// The selected prompt-build mode becomes one section of the system prompt.
 // Option names live in control/prompt-build-options.ts so COS and the control plane share one list.
+// The source of truth is ~/.pi/prompt_build_config.py (see prompt-build-file.ts).
 import {
   promptBuildOptions,
   type PromptBuildOption,
 } from "../../control/prompt-build-options.ts";
+import type { PromptBuildFile } from "./prompt-build-file.ts";
 
 export { promptBuildOptions, type PromptBuildOption };
 
 /** What an enabled promptBuild section contributes to the system prompt. */
 export interface PromptBuild {
-  /** Text for sections.prompt_build. Null when the selected option has nothing to say. */
+  /** Text for sections.prompt_build. Null when nothing is selected or the mode has nothing to say. */
   section: string | null;
-  /** Set when the section is on and the number of enabled options is not one. */
+  /** Set when the section is on but the selection is unusable. */
   conflict: string | null;
   /** The `recall` slice: exchanges of the previous session to keep in context. Null when off. */
   recall: PromptRecall | null;
@@ -29,23 +31,21 @@ export interface PromptRecall {
   maxChars: number;
 }
 
-/** The config key this slice reads. One name, one place. */
-export const RECALL_COUNT_KEY = "last-n-interactions";
-
 /** How many exchanges recall shows when the config omits the number. */
 const DEFAULT_RECALL_INTERACTIONS = 3;
 
+/** The config key this slice reads. One name, one place. */
+export const RECALL_COUNT_KEY = "last-n-interactions";
+
 /** The recall slice, or null when it is not enabled with a positive count. */
-export function promptRecallFromSection(record: Record<string, unknown>): PromptRecall | null {
-  const raw = record.recall;
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const body = raw as Record<string, unknown>;
+export function promptRecallFromSection(record: Record<string, unknown> | null): PromptRecall | null {
+  const body = record;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
   if (body.enabled !== true) return null;
   const interactions = positiveInteger(body[RECALL_COUNT_KEY], DEFAULT_RECALL_INTERACTIONS);
   if (interactions < 1) return null;
   return { interactions, maxChars: positiveInteger(body.maxChars, 0) };
 }
-
 
 /** A positive integer, the fallback when the value is absent, or 0 when it is not a number. */
 function positiveInteger(value: unknown, fallback: number): number {
@@ -56,47 +56,35 @@ function positiveInteger(value: unknown, fallback: number): number {
 }
 
 /**
- * Section text, or a conflict, for a section that is already enabled.
- * Zero enabled options and more than one enabled option are both conflicts.
- * Only boolean true counts as enabled.
- * A prompt that is not a string is absent. A config that is not an object is {}.
- * A blank prompt together with {} contributes no section.
+ * Section text, or a conflict, for the data read out of prompt_build_config.py.
+ * `ENABLED` false means no section and no conflict. A selection that is empty or not in
+ * `MODES` is a conflict — there is no silent fallback to another mode. A mode whose prompt
+ * is blank and whose config is empty contributes no section but is not a conflict.
+ * The config object is appended only when it has fields, so a plain prompt stays plain.
  */
-export function promptBuildFromSection(record: Record<string, unknown>): PromptBuild {
-  const recall = promptRecallFromSection(record);
-  const enabled = promptBuildOptions.filter((name) => optionEnabled(record[name]));
-  if (enabled.length !== 1) return { section: null, conflict: promptBuildConflict(enabled), recall };
-  const name = enabled[0];
-  const prompt = optionPrompt(record[name]);
-  const config = optionConfig(record[name]);
+export function promptBuildFromFile(file: PromptBuildFile): PromptBuild {
+  const recall = promptRecallFromSection(file.recall);
+  if (!file.enabled) return { section: null, conflict: null, recall };
+
+  const known = Object.keys(file.modes);
+  const selected = file.selected.trim();
+  if (selected.length === 0) {
+    return { section: null, conflict: `promptBuild: no mode selected — set SELECTED in prompt_build_config.py (${known.join(", ")})`, recall };
+  }
+  const mode = file.modes[selected];
+  if (!mode) {
+    return { section: null, conflict: `promptBuild: SELECTED "${selected}" is not in MODES (${known.join(", ")})`, recall };
+  }
+  const prompt = mode.prompt.trim();
+  const config = mode.config;
   if (prompt.length === 0 && Object.keys(config).length === 0) return { section: null, conflict: null, recall };
-  return { section: renderPromptBuild(name, prompt, config), conflict: null, recall };
+  const body = Object.keys(config).length > 0 ? `${prompt}\n${JSON.stringify(config, null, 2)}` : prompt;
+  return { section: `${selected}\n${body}`.trimEnd(), conflict: null, recall };
 }
 
-function promptBuildConflict(enabled: readonly string[]): string {
-  if (enabled.length === 0) return "promptBuild: enabled but no option is enabled";
-  return `promptBuild: ${enabled.join(" and ")} are both enabled`;
-}
-
-function optionEnabled(entry: unknown): boolean {
-  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
-  return (entry as Record<string, unknown>).enabled === true;
-}
-
-function optionPrompt(entry: unknown): string {
-  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return "";
-  const prompt = (entry as Record<string, unknown>).prompt;
-  if (typeof prompt !== "string") return "";
-  return prompt.trim();
-}
-
-function optionConfig(entry: unknown): Record<string, unknown> {
-  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return {};
-  const config = (entry as Record<string, unknown>).config;
-  if (!config || typeof config !== "object" || Array.isArray(config)) return {};
-  return config as Record<string, unknown>;
-}
-
-function renderPromptBuild(name: string, prompt: string, config: Record<string, unknown>): string {
-  return `${name}\n${prompt}\n${JSON.stringify(config, null, 2)}`;
+/** The named options the control plane may show: the module's modes plus the known names. */
+export function promptBuildModeNames(file: PromptBuildFile | null): string[] {
+  const names = new Set<string>(promptBuildOptions);
+  for (const name of Object.keys(file?.modes ?? {})) names.add(name);
+  return [...names];
 }

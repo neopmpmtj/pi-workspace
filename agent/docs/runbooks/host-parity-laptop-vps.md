@@ -177,7 +177,7 @@ same file (or edits it before pulling) → B's auto-sync push rebases and fails.
 Already safe (ignored, verified with `git check-ignore`): `agent/.env`, `auth.json`,
 `telegram.json`, `model-rates.json`, `models-store.json`, `agent/tmp/`, `agent/logs/`,
 `agent/sessions/`, `cron/jobs.json`, `/config.json`, `/input-phrase-config.json`,
-`/prompt-build-config.json`, `decision-nodes/**/verdicts.jsonl`, `review.jsonl`,
+`/prompt_build_config.py`, `decision-nodes/**/verdicts.jsonl`, `review.jsonl`,
 `state/prompt-capture/`, `**/tmp/pi-telegram/`, all `node_modules/`.
 
 ## When commit `d3be288` reaches the VPS (read before pulling)

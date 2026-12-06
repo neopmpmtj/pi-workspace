@@ -55,17 +55,17 @@ Paths
   inputPhrase.enabled            input-phrase-config.json
   inputPhrase.append1
   inputPhrase.<${inputPhraseOptions.join("|")}>.{enabled,allowBlank,phrase}
-  promptBuild.enabled            prompt-build-config.json
-  promptBuild.<${promptBuildOptions.join("|")}>.{enabled,prompt,config}
+  promptBuild.enabled            prompt_build_config.py (ENABLED)
+  promptBuild.<${promptBuildOptions.join("|")}>.enabled     selects it (SELECTED); prompt/config are hand-edited
                                  config takes a JSON object
   agent.<id>.{provider,model,thinking,tools,enabledModels,extensions,packages}
                                  <id>: cos · image-describer · web-master · tasks · google-workspace
                                  tools/enabledModels take a comma list, extensions/packages a JSON array
 
 Booleans accept true/false, on/off, yes/no, 1/0. A value with spaces is joined from the
-remaining words, so quoting is optional: pi-config set promptBuild.2-Development.prompt be kind
+remaining words, so quoting is optional: pi-config set inputPhrase.append1 be kind
 
-inputPhrase and promptBuild need exactly one option on while they are enabled, so switching
+inputPhrase needs exactly one option on while it is enabled, so switching
 between options is one 'use' write, not two 'set' writes that each fail in between.
 
 Examples
@@ -248,18 +248,16 @@ async function setPromptBuild(root: string, view: PromptBuildViewOf, parts: stri
     }
     const field = parts[2];
     if (field === "enabled") {
-      option.enabled = parseBool(raw, `promptBuild.${option.name}.enabled`);
-      value = option.enabled;
-    } else if (field === "prompt") {
-      option.prompt = raw;
-      value = option.prompt;
-    } else if (field === "config") {
-      const parsed = parseObject(raw, `promptBuild.${option.name}.config`);
-      option.config = JSON.stringify(parsed, null, 2);
-      value = parsed;
+      const on = parseBool(raw, `promptBuild.${option.name}.enabled`);
+      for (const candidate of body.options) candidate.enabled = on ? candidate.name === option.name : false;
+      value = on;
+    } else if (field === "prompt" || field === "config") {
+      throw new SettingsError(
+        `promptBuild.${option.name}.${field} is hand-edited: change it in ~/.pi/prompt_build_config.py.`,
+      );
     } else throw new SettingsError(`promptBuild.${option.name} has no field ${field}.`);
   } else {
-    throw new SettingsError("Use promptBuild.enabled or promptBuild.<option>.{enabled,prompt,config}.");
+    throw new SettingsError("Use promptBuild.enabled or promptBuild.<option>.enabled; prompt and config live in ~/.pi/prompt_build_config.py.");
   }
   if (!dryRun) await writePromptBuild(body, root);
   return { value, payload: body };
@@ -449,7 +447,7 @@ export function formatPlane(plane: ControlPlaneOf): string {
       lines.push(`  ${option.name.padEnd(20)} enabled=${option.enabled} allowBlank=${option.allowBlank} phrase=${display(option.phrase)}`);
     }
   }
-  lines.push("", "promptBuild (prompt-build-config.json)");
+  lines.push("", "promptBuild (prompt_build_config.py)");
   if (plane.promptBuild === null) {
     lines.push("  (unreadable — see the note on stderr)");
   } else {
@@ -490,7 +488,7 @@ function assertReadable(plane: ControlPlaneOf, head: string): void {
     return;
   }
   if (head === "promptBuild") {
-    if (plane.promptBuild === null) throw unavailable("prompt-build-config.json", plane);
+    if (plane.promptBuild === null) throw unavailable("prompt_build_config.py", plane);
     return;
   }
   // An agent is checked by id (setAgent / readValue); only the gates live in config.json.
@@ -509,7 +507,7 @@ function inputPhraseOf(plane: ControlPlaneOf): InputPhraseViewOf {
 }
 
 function promptBuildOf(plane: ControlPlaneOf): PromptBuildViewOf {
-  if (plane.promptBuild === null) throw unavailable("prompt-build-config.json", plane);
+  if (plane.promptBuild === null) throw unavailable("prompt_build_config.py", plane);
   return plane.promptBuild;
 }
 

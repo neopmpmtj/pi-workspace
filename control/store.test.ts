@@ -20,16 +20,21 @@ async function fixture(): Promise<string> {
       advanced: { enabled: false, allowBlank: true, phrase: "" },
     },
   }, null, 2)}\n`);
-  await writeFile(path.join(root, "prompt-build-config.json"), `${JSON.stringify({
-    promptBuild: {
-      enabled: true,
-      "1-Personal": { enabled: false, prompt: "", config: {} },
-      "2-Development": { enabled: true, prompt: "", config: {} },
-      "3-Work": { enabled: false, prompt: "", config: {} },
-      "4-Automatic": { enabled: false, prompt: "", config: {} },
-      "5-Research": { enabled: false, prompt: "", config: {} },
-    },
-  }, null, 2)}\n`);
+  await writeFile(path.join(root, "prompt_build_config.py"), `"""fixture"""
+
+SELECTED = "2-Development"
+ENABLED = True
+
+MODES = {
+    "1-Personal": {"prompt": "", "config": {}},
+    "2-Development": {"prompt": "brief", "config": {}},
+    "3-Work": {"prompt": "", "config": {}},
+    "4-Automatic": {"prompt": "", "config": {}},
+    "5-Research": {"prompt": "", "config": {}},
+}
+
+RECALL = {"enabled": True, "last-n-interactions": 2, "maxChars": 900}
+`);
   const home = path.join(root, "agent");
   await mkdir(home, { recursive: true });
   await writeFile(path.join(home, "settings.json"), `${JSON.stringify({
@@ -93,63 +98,62 @@ describe("project dashboard store", () => {
     }
   });
 
-  it("rejects a prompt build that is on with two options, and a config that is not an object", async () => {
+  it("refuses two modes on and refuses to rewrite prompt text, leaving the module untouched", async () => {
     const root = await fixture();
     try {
-      const before = await readFile(path.join(root, "prompt-build-config.json"), "utf8");
-      const options = promptBuildOptions.map((name) => ({
-        name,
-        enabled: name === "1-Personal" || name === "2-Development",
-        prompt: "",
-        config: "{}",
-      }));
-      await assert.rejects(() => writePromptBuild({ enabled: true, options }, root), /exactly one option/);
-      options[0].enabled = false;
-      options[1].config = "[]";
-      await assert.rejects(() => writePromptBuild({ enabled: true, options }, root), /JSON object/);
-      assert.equal(await readFile(path.join(root, "prompt-build-config.json"), "utf8"), before);
+      const file = path.join(root, "prompt_build_config.py");
+      const before = await readFile(file, "utf8");
+      const plane = await readControlPlane(root);
+      const options = plane.promptBuild!.options.map((option) => ({ ...option }));
+
+      const twoOn = options.map((option) => ({ ...option, enabled: option.name === "1-Personal" || option.name === "2-Development" }));
+      await assert.rejects(() => writePromptBuild({ enabled: true, options: twoOn }, root), /exactly one mode/);
+
+      const editedText = options.map((option) => option.name === "2-Development" ? { ...option, prompt: "rewritten in the site" } : option);
+      await assert.rejects(() => writePromptBuild({ enabled: true, options: editedText }, root), /hand-edited/);
+
+      assert.equal(await readFile(file, "utf8"), before);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
 
-  it("lists a missing promptBuild option as off, and a write stores it", async () => {
+  it("lists a mode missing from MODES as off, and a write only moves the selection", async () => {
     const root = await fixture();
     try {
-      const file = path.join(root, "prompt-build-config.json");
-      const saved = JSON.parse(await readFile(file, "utf8")) as { promptBuild: Record<string, unknown> };
-      delete saved.promptBuild["5-Research"];
-      await writeFile(file, `${JSON.stringify(saved, null, 2)}\n`);
+      const file = path.join(root, "prompt_build_config.py");
+      const text = await readFile(file, "utf8");
+      await writeFile(file, text.replace('    "5-Research": {"prompt": "", "config": {}},\n', ""));
       const plane = await readControlPlane(root);
       const research = plane.promptBuild?.options.find((option) => option.name === "5-Research");
       assert.equal(plane.promptBuild?.options.length, promptBuildOptions.length);
       assert.deepEqual(research, { name: "5-Research", enabled: false, prompt: "", config: "{}" });
-      await writePromptBuild({ enabled: true, options: plane.promptBuild!.options }, root);
-      assert.deepEqual(JSON.parse(await readFile(file, "utf8")).promptBuild["5-Research"], {
-        enabled: false,
-        prompt: "",
-        config: {},
-      });
+      assert.equal(plane.promptBuild?.selected, "2-Development");
+
+      const moved = plane.promptBuild!.options.map((option) => ({ ...option, enabled: option.name === "3-Work" }));
+      const after = await writePromptBuild({ enabled: true, options: moved }, root);
+      assert.equal(after.selected, "3-Work");
+      assert.match(await readFile(file, "utf8"), /^SELECTED = "3-Work"$/m);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
 
-  it("keeps the promptBuild recall slice when the dashboard saves the modes", async () => {
+  it("keeps comments, prompts and RECALL in the module when the selection moves", async () => {
     const root = await fixture();
     try {
-      const file = path.join(root, "prompt-build-config.json");
-      const saved = JSON.parse(await readFile(file, "utf8")) as { promptBuild: Record<string, unknown> };
-      saved.promptBuild.recall = { enabled: true, interactions: 4, maxChars: 2500 };
-      await writeFile(file, `${JSON.stringify(saved, null, 2)}\n`);
+      const file = path.join(root, "prompt_build_config.py");
+      const before = await readFile(file, "utf8");
       const plane = await readControlPlane(root);
       assert.equal(plane.promptBuild?.options.length, promptBuildOptions.length);
-      await writePromptBuild({ enabled: true, options: plane.promptBuild!.options }, root);
-      assert.deepEqual(JSON.parse(await readFile(file, "utf8")).promptBuild.recall, {
-        enabled: true,
-        interactions: 4,
-        maxChars: 2500,
-      });
+      const moved = plane.promptBuild!.options.map((option) => ({ ...option, enabled: option.name === "4-Automatic" }));
+      await writePromptBuild({ enabled: true, options: moved }, root);
+      const after = await readFile(file, "utf8");
+      // The only byte that changed is the SELECTED line.
+      assert.equal(before.replace(/^SELECTED = .*$/m, "SELECTED"), after.replace(/^SELECTED = .*$/m, "SELECTED"));
+      assert.match(after, /^SELECTED = "4-Automatic"$/m);
+      assert.match(after, /RECALL = \{"enabled": True, "last-n-interactions": 2, "maxChars": 900\}/);
+      assert.match(after, /"""fixture"""/);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -216,11 +220,14 @@ describe("a store file that is missing (per-machine files, seeded from the sampl
   /** fixture() with its three store files replaced by sample copies. */
   async function sampleOnly(): Promise<string> {
     const root = await fixture();
-    for (const name of ["config", "input-phrase-config", "prompt-build-config"]) {
+    for (const name of ["config", "input-phrase-config"]) {
       const file = path.join(root, `${name}.json`);
       await writeFile(path.join(root, `${name}.sample.json`), await readFile(file, "utf8"));
       await rm(file);
     }
+    const module = path.join(root, "prompt_build_config.py");
+    await writeFile(path.join(root, "prompt_build_config.sample.py"), await readFile(module, "utf8"));
+    await rm(module);
     await writeFile(path.join(root, "config.sample.json"), `${JSON.stringify(SAMPLE, null, 2)}\n`);
     return root;
   }
@@ -318,11 +325,11 @@ describe("a file that cannot be read is skipped, never fatal", () => {
   it("names a directory where a file belongs", async () => {
     const root = await fixture();
     try {
-      await rm(path.join(root, "prompt-build-config.json"));
-      await mkdir(path.join(root, "prompt-build-config.json"));
+      await rm(path.join(root, "prompt_build_config.py"));
+      await mkdir(path.join(root, "prompt_build_config.py"));
       const plane = await readControlPlane(root);
       assert.equal(plane.promptBuild, null);
-      assert.match(plane.problems[0]?.message ?? "", /is a directory/);
+      assert.match(plane.problems[0]?.message ?? "", /is a directory|Cannot read/);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

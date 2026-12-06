@@ -12,8 +12,8 @@ Session lookup — it finds the last session from any directory:
 Agent home: --dir, else $PWD when it holds a sessions/ folder, else $PI_CODING_AGENT_DIR,
 else ~/.pi/agent.
 
-How many interactions: `-n N` on the command line, else `promptBuild.recall.last-n-interactions`
-in `<pi-root>/prompt-build-config.json` (the same number the prompt-build extension puts in
+How many interactions: `-n N` on the command line, else `RECALL["last-n-interactions"]`
+in `<pi-root>/prompt_build_config.py` (the same number the prompt-build extension puts in
 the system prompt — one knob, one place), else 1. `0` prints the session only. An interaction
 is one user message plus the assistant text that follows it — no thinking, no tool calls, no
 tool results, no system prompt, no injected custom_message context. This script's own
@@ -34,6 +34,7 @@ Examples
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -181,19 +182,23 @@ def find_session(agent_home: Path, session_id: str | None) -> Path:
 
 
 def shared_interactions(agent_home: Path) -> int | None:
-    """promptBuild.recall."last-n-interactions" from <pi-root>/prompt-build-config.json.
+    """RECALL["last-n-interactions"] from <pi-root>/prompt_build_config.py.
 
-    That file is the ONE place the number lives: the prompt-build extension asks for it
+    That module is the ONE place the number lives: the prompt-build extension asks for it
     explicitly, and this script falls back to it so a hand run shows the same exchanges.
-    None when the file, the slice, or the number is missing.
+    It is Python already, so it is imported — no JSON, no subprocess. None when the module,
+    the RECALL dict, or the number is missing.
     """
-    candidate = agent_home.parent / "prompt-build-config.json"
+    candidate = agent_home.parent / "prompt_build_config.py"
     try:
-        parsed = json.loads(candidate.read_text())
-    except (OSError, json.JSONDecodeError):
+        spec = importlib.util.spec_from_file_location("prompt_build_config", candidate)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except Exception:  # noqa: BLE001 — a broken config means "no number", never a crash
         return None
-    section = parsed.get("promptBuild") if isinstance(parsed, dict) else None
-    recall = section.get("recall") if isinstance(section, dict) else None
+    recall = getattr(module, "RECALL", None)
     if not isinstance(recall, dict):
         return None
     value = recall.get("last-n-interactions")
@@ -315,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--session", help="session .jsonl path (default: newest, or config 'session')")
     ap.add_argument("--session-id", help="session uuid instead of a path")
     ap.add_argument("-n", "--n", "--last", dest="n", type=int, metavar="N",
-                    help="interactions to print; 0 = none (default: promptBuild.recall.last-n-interactions, else 1)")
+                    help="interactions to print; 0 = none (default: RECALL in prompt_build_config.py, else 1)")
     ap.add_argument("--no-interactions", action="store_true", help="session only")
     ap.add_argument("--id-only", action="store_true", help="print only the uuid")
     ap.add_argument("--path-only", action="store_true", help="print only the .jsonl path")

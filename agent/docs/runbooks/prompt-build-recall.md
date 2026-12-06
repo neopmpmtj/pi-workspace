@@ -8,14 +8,14 @@ run starts.
 
 | Piece | File |
 | --- | --- |
-| Setting | `~/.pi/prompt-build-config.json` → `promptBuild.recall` |
+| Setting | `~/.pi/prompt_build_config.py` → `RECALL = {...}` |
 | Parser | `agent/src/prompt-build.ts` (`promptRecallFromSection`) |
 | Renderer | `agent/extensions/prompt-build/index.ts` |
 | Text producer | `agent/scripts/get-last-session-id/get-last-session-id.py` |
 | Script config | `agent/scripts/get-last-session-id/config.json` — presentation only (timestamps, header style) |
-| Sample | `prompt-build-config.sample.json` (`recall.enabled: false`) |
+| Sample | `prompt_build_config.sample.py` (`RECALL["enabled"] = False`) |
 
-**One knob.** `last-n-interactions` lives only in `prompt-build-config.json`. The extension passes it
+**One knob.** `last-n-interactions` lives only in `prompt_build_config.py`. The extension passes it
 as `-n`, and the script falls back to the same value when run by hand — `-n` overrides both.
 The script's own `config.json` deliberately has no `last-n-interactions` key, so the two cannot drift.
 

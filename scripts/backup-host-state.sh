@@ -37,7 +37,7 @@ CANDIDATES=(
 	".pi/agent/cron/jobs.json"
 	".pi/config.json"
 	".pi/input-phrase-config.json"
-	".pi/prompt-build-config.json"
+	".pi/prompt_build_config.py"
 	".pi/cron/jobs.json"
 	".pi/decision-nodes/reminder/reminders.jsonl"
 	".pi/agent/logs/ledger.sqlite"

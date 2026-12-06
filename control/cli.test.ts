@@ -31,16 +31,21 @@ async function fixture(): Promise<string> {
       advanced: { enabled: true, allowBlank: true, phrase: "" },
     },
   }, null, 2)}\n`);
-  await writeFile(path.join(root, "prompt-build-config.json"), `${JSON.stringify({
-    promptBuild: {
-      enabled: true,
-      "1-Personal": { enabled: true, prompt: "be kind", config: { a: 1 } },
-      "2-Development": { enabled: false, prompt: "dev rules", config: { b: 2 } },
-      "3-Work": { enabled: false, prompt: "work rules", config: {} },
-      "4-Automatic": { enabled: false, prompt: "", config: {} },
-      "5-Research": { enabled: false, prompt: "", config: {} },
-    },
-  }, null, 2)}\n`);
+  await writeFile(path.join(root, "prompt_build_config.py"), `"""fixture"""
+
+SELECTED = "1-Personal"
+ENABLED = True
+
+MODES = {
+    "1-Personal": {"prompt": "be kind", "config": {"a": 1}},
+    "2-Development": {"prompt": "dev rules", "config": {"b": 2}},
+    "3-Work": {"prompt": "work rules", "config": {}},
+    "4-Automatic": {"prompt": "", "config": {}},
+    "5-Research": {"prompt": "", "config": {}},
+}
+
+RECALL = {"enabled": True, "last-n-interactions": 2, "maxChars": 900}
+`);
   const homes: Record<string, Record<string, unknown>> = {
     "agent": {
       defaultProvider: "deepseek",
@@ -136,17 +141,17 @@ describe("pi-config", () => {
     }
   });
 
-  it("writes a prompt build prompt and a config object", async () => {
+  it("refuses to rewrite a prompt build prompt or config, and points at the module", async () => {
     const root = await fixture();
     try {
-      assert.equal((await run(root, ["set", "promptBuild.3-Work.prompt", "two words"])).code, 0);
-      assert.equal((await run(root, ["set", "promptBuild.3-Work.config", '{"tone":"warm","n":2}'])).code, 0);
-      assert.equal((await run(root, ["set", "promptBuild.3-Work.enabled", "on"])).code, 1);
-      const promptBuild = (await readJson(path.join(root, "prompt-build-config.json"))).promptBuild;
-      assert.equal(promptBuild["3-Work"].prompt, "two words");
-      assert.deepEqual(promptBuild["3-Work"].config, { tone: "warm", n: 2 });
-      assert.equal(promptBuild["3-Work"].enabled, false);
-      assert.equal(promptBuild["1-Personal"].enabled, true);
+      const prompt = await run(root, ["set", "promptBuild.3-Work.prompt", "two words"]);
+      assert.equal(prompt.code, 1);
+      assert.match(prompt.err.join("\n"), /hand-edited.*prompt_build_config\.py/);
+      const config = await run(root, ["set", "promptBuild.3-Work.config", '{"tone":"warm"}']);
+      assert.equal(config.code, 1);
+      assert.match(config.err.join("\n"), /hand-edited.*prompt_build_config\.py/);
+      const module = await readFile(path.join(root, "prompt_build_config.py"), "utf8");
+      assert.match(module, /"3-Work": \{"prompt": "work rules", "config": \{\}\}/);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -155,34 +160,46 @@ describe("pi-config", () => {
   it("switches a prompt build option in one write", async () => {
     const root = await fixture();
     try {
+      const file = path.join(root, "prompt_build_config.py");
       assert.equal((await run(root, ["use", "promptBuild", "4-Automatic"])).code, 0);
-      const promptBuild = (await readJson(path.join(root, "prompt-build-config.json"))).promptBuild;
-      assert.equal(promptBuild["4-Automatic"].enabled, true);
-      assert.equal(promptBuild["1-Personal"].enabled, false);
-      assert.equal(promptBuild.enabled, true);
+      assert.match(await readFile(file, "utf8"), /^SELECTED = "4-Automatic"$/m);
       assert.equal((await run(root, ["use", "promptBuild", "5-Research"])).code, 0);
-      const research = (await readJson(path.join(root, "prompt-build-config.json"))).promptBuild;
-      assert.equal(research["5-Research"].enabled, true);
-      assert.equal(research["4-Automatic"].enabled, false);
+      const module = await readFile(file, "utf8");
+      assert.match(module, /^SELECTED = "5-Research"$/m);
+      assert.match(module, /^ENABLED = True$/m);
       assert.equal((await run(root, ["use", "promptBuild.nope"])).code, 1);
       assert.equal((await run(root, ["use", "calendarNode"])).code, 1);
+
+      // the view follows the selection
+      const listed = JSON.parse((await run(root, ["get", "promptBuild", "--json"])).out.join("\n"));
+      assert.equal(listed.selected, "5-Research");
+      assert.deepEqual(listed.options.filter((option: { enabled: boolean }) => option.enabled).map((option: { name: string }) => option.name), ["5-Research"]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
 
-  it("switching a prompt build option keeps every other prompt and config", async () => {
+  it("switching a prompt build option keeps every other prompt, config and comment", async () => {
     const root = await fixture();
     try {
+      const file = path.join(root, "prompt_build_config.py");
+      const before = await readFile(file, "utf8");
       assert.equal((await run(root, ["use", "promptBuild", "3-Work"])).code, 0);
-      const promptBuild = (await readJson(path.join(root, "prompt-build-config.json"))).promptBuild;
-      assert.equal(promptBuild["1-Personal"].prompt, "be kind");
-      assert.deepEqual(promptBuild["1-Personal"].config, { a: 1 });
-      assert.equal(promptBuild["2-Development"].prompt, "dev rules");
-      assert.deepEqual(promptBuild["2-Development"].config, { b: 2 });
-      assert.equal(promptBuild["3-Work"].enabled, true);
-      assert.equal(promptBuild["3-Work"].prompt, "work rules");
-      assert.equal(promptBuild["1-Personal"].enabled, false);
+      const after = await readFile(file, "utf8");
+      assert.equal(before.replace(/^SELECTED = .*$/m, "SELECTED"), after.replace(/^SELECTED = .*$/m, "SELECTED"));
+      assert.match(after, /^SELECTED = "3-Work"$/m);
+      assert.match(after, /"1-Personal": \{"prompt": "be kind", "config": \{"a": 1\}\}/);
+      assert.match(after, /"2-Development": \{"prompt": "dev rules", "config": \{"b": 2\}\}/);
+      assert.match(after, /"""fixture"""/);
+
+      // `set …enabled on` selects a mode too
+      assert.equal((await run(root, ["set", "promptBuild.2-Development.enabled", "on"])).code, 0);
+      assert.match(await readFile(file, "utf8"), /^SELECTED = "2-Development"$/m);
+      // `set promptBuild.enabled off` is the master switch, not a selection
+      assert.equal((await run(root, ["set", "promptBuild.enabled", "off"])).code, 0);
+      const off = await readFile(file, "utf8");
+      assert.match(off, /^ENABLED = False$/m);
+      assert.match(off, /^SELECTED = "2-Development"$/m);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -309,11 +326,14 @@ describe("pi-config on a damaged tree", () => {
   it("seeds the three store files on a bare tree and lists it", async () => {
     const root = await fixture();
     try {
-      for (const name of ["config", "input-phrase-config", "prompt-build-config"]) {
+      for (const name of ["config", "input-phrase-config"]) {
         const file = path.join(root, `${name}.json`);
         await writeFile(path.join(root, `${name}.sample.json`), await readFile(file, "utf8"));
         await rm(file);
       }
+      const module = path.join(root, "prompt_build_config.py");
+      await writeFile(path.join(root, "prompt_build_config.sample.py"), await readFile(module, "utf8"));
+      await rm(module);
       const listed = await run(root, ["list"]);
       assert.equal(listed.code, 0);
       assert.match(listed.out.join("\n"), /gates \(config\.json\)/);
@@ -321,6 +341,7 @@ describe("pi-config on a damaged tree", () => {
       assert.equal((await run(root, ["get", "lessThanInputWords.words"])).code, 0);
       // The three files now exist, so a second read has nothing left to report.
       assert.equal(JSON.parse(await readFile(path.join(root, "config.json"), "utf8")).lessThanInputWords.enabled, true);
+      assert.ok((await readFile(path.join(root, "prompt_build_config.py"), "utf8")).includes("MODES ="));
     } finally {
       await rm(root, { recursive: true, force: true });
     }

@@ -106,7 +106,7 @@ async function initSettings() {
     : unreadableCard("Input phrase", "input-phrase-config.json")]));
   main.append(section("Prompt build", [plane.promptBuild
     ? promptBuildCard(plane.promptBuild)
-    : unreadableCard("Prompt build", "prompt-build-config.json")]));
+    : unreadableCard("Prompt build", "prompt_build_config.py")]));
   main.append(section("Agents", plane.agents.map(agentCard)));
   if (note) main.prepend(note);
 }
@@ -355,6 +355,7 @@ function promptBuildCard(build) {
     ]),
     el("div", { class: "sub" }, [
       el("h3", {}, ["Option"]),
+      el("p", { class: "status" }, ["prompt and config are read-only here: edit ~/.pi/prompt_build_config.py."]),
       ...build.options.map((option) => promptBuildBlock(option)),
     ]),
     el("div", { class: "actions" }, [el("button", { type: "submit" }, ["Save"])]),
@@ -382,8 +383,8 @@ function promptBuildBlock(option) {
       el("input", { type: "radio", name: "prompt-build-option", "data-key": "on", ...(option.enabled ? { checked: "checked" } : {}) }),
       option.name,
     ]),
-    el("label", {}, ["prompt", el("textarea", { "data-key": "prompt" }, [option.prompt])]),
-    el("label", {}, ["config", el("textarea", { "data-key": "config" }, [option.config])]),
+    el("label", {}, ["prompt", el("textarea", { "data-key": "prompt", readonly: "readonly" }, [option.prompt])]),
+    el("label", {}, ["config", el("textarea", { "data-key": "config", readonly: "readonly" }, [option.config])]),
   ]);
 }
 

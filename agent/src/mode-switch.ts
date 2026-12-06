@@ -1,6 +1,6 @@
 // The mode switch: the hook above the JEV classifier.
 //
-// A mode is the enabled promptBuild option in ~/.pi/prompt-build-config.json
+// A mode is the SELECTED mode in ~/.pi/prompt_build_config.py
 // (names in control/prompt-build-options.ts). It is the session-level layer: the
 // selected option contributes one section to the system prompt. inputPhrase (normal and
 // advanced) is a different, per-turn feature and is untouched here.
@@ -21,7 +21,7 @@
 // that says the mode did NOT change, quoting the CLI's own words.
 //
 // Detection is deterministic (no classifier, no model). The mode lives in
-// prompt-build-config.json, which the web page and `pi-config` edit with the same store.
+// prompt_build_config.py, whose SELECTED line the web page and `pi-config` edit.
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { piRoot } from "../ledger/env.ts";

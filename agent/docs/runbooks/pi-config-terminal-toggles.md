@@ -56,7 +56,7 @@ Flags: `--json` (machine output), `--dry-run` (print the value and the payload, 
 
 A write re-serializes the whole file with two-space indentation — the same serializer the web
 page uses. Values are unchanged, but the git diff can look wide the first time a compact file is
-written (that is how `prompt-build-config.json` was committed: one line per option).
+written (that is how `prompt_build_config.py` keeps its comments: the selection is one line).
 
 Exit code 0 on success, 1 on a rejected value. Rejections print `[FAIL] <store message>` on
 stderr and change no file.
@@ -80,7 +80,7 @@ input-phrase-config.json
   inputPhrase.<normal|advanced>.allowBlank
   inputPhrase.<normal|advanced>.phrase
 
-prompt-build-config.json
+prompt_build_config.py
   promptBuild.enabled
   promptBuild.<1-Personal|2-Development|3-Work|4-Automatic|5-Research|6-Plan>.enabled   exactly one
   promptBuild.<1-Personal|2-Development|3-Work|4-Automatic|5-Research|6-Plan>.prompt
@@ -93,7 +93,7 @@ agent.<id>.{provider,model,thinking,tools,enabledModels,extensions,packages}
 
 ### The three store files are per-machine, not tracked (2026-11-07)
 
-`config.json`, `input-phrase-config.json` and `prompt-build-config.json` hold **host state** —
+`config.json`, `input-phrase-config.json` and `prompt_build_config.py` hold **host state** —
 which mode is on, which phrase, the gate values — so tracking them in `pi-workspace` made every
 laptop/VPS pull conflict. They are now root-anchored in `.gitignore` and only the schema copies
 are tracked:
@@ -101,7 +101,7 @@ are tracked:
 ```text
 config.sample.json
 input-phrase-config.sample.json
-prompt-build-config.sample.json
+prompt_build_config.sample.py
 ```
 
 Seed or reset a machine (overwrites its local state):
@@ -110,7 +110,7 @@ Seed or reset a machine (overwrites its local state):
 cd ~/.pi
 cp config.sample.json config.json
 cp input-phrase-config.sample.json input-phrase-config.json
-cp prompt-build-config.sample.json prompt-build-config.json
+cp prompt_build_config.sample.py prompt_build_config.py
 ```
 
 A missing file no longer breaks the CLI: `readObject` (`control/store.ts`) seeds `<name>.json`
@@ -195,7 +195,7 @@ cd ~/.pi/control && node --experimental-strip-types --test '*.test.ts'   # the s
    folder. A future scaffold should carry `"publish": false` until it is meant to be on
    the roster. keep-agent itself was removed on 2026-11-07 and must not be restored.
 5. **Formatting of written files** — a write re-serializes the whole file with two-space
-   indentation (the web page's own serializer). `prompt-build-config.json` was committed with
+   indentation (the web page's own serializer). `prompt_build_config.py` is written with
    one line per option, so the first write produced a wide diff; it has been rewritten
    canonically once, and later writes change single lines.
 
@@ -206,7 +206,7 @@ own; a failure becomes a problem, and the rest is still returned.
 
 | Situation | What happens |
 | --- | --- |
-| `config.json` / `input-phrase-config.json` / `prompt-build-config.json` missing | seeded from `<name>.sample.json`, `[note] <name> was missing — seeded from …` |
+| `config.json` / `input-phrase-config.json` / `prompt_build_config.py` missing | seeded from `<name>.sample.json`, `[note] <name> was missing — seeded from …` |
 | one of them unreadable, malformed, or a directory | that section is empty (`gates: []`, `inputPhrase: null`, `promptBuild: null`), listed under `skipped files`; the other sections still print |
 | an agent's `settings.json` unreadable | that agent shows `(unreadable: …)`, is read-only in the page, and `get`/`set agent.<id>…` fails naming it — the other agents are unaffected |
 | `list` with any problem | exit **0**, notes on stderr, `N file(s) could not be read — the rest is shown above.` |

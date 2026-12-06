@@ -1,5 +1,5 @@
 // Puts the selected promptBuild option into the system prompt for this run.
-// Off unless ~/.pi/prompt-build-config.json has promptBuild.enabled true and exactly one option on.
+// Off unless ~/.pi/prompt_build_config.py has ENABLED = True and a SELECTED mode.
 // A section that is on with zero options, or with more than one, prints the conflict and sets no section.
 //
 // The optional `promptBuild.recall` slice adds a second section, sections.prompt_build_recall:

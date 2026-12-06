@@ -5,6 +5,8 @@ import path from "node:path";
 import { AGENTS, PI_ROOT, THINKING_LEVELS, agentById, agentDir, agentModelFile, agentThinkingKey, type AgentSpec } from "./agents.ts";
 import { inputPhraseOptions } from "./input-phrase-options.ts";
 import { promptBuildOptions } from "./prompt-build-options.ts";
+import { readPromptBuildFile, rewriteSelection, forgetPromptBuildFile, type PromptBuildFile } from "../agent/src/prompt-build-file.ts";
+import { promptBuildModeNames } from "../agent/src/prompt-build.ts";
 
 export class SettingsError extends Error {}
 
@@ -42,6 +44,10 @@ export interface PromptBuildOptionView {
 export interface PromptBuildView {
   enabled: boolean;
   options: PromptBuildOptionView[];
+  /** True: prompt/config text lives in prompt_build_config.py and this view cannot change it. */
+  readOnly: boolean;
+  /** The machine-owned SELECTED line, "" when none. */
+  selected: string | null;
 }
 
 /** A store file that could not be read, and why. The rest of the plane is still returned. */
@@ -83,7 +89,7 @@ export interface ControlPlane {
   gates: GateView[];
   /** Null when input-phrase-config.json could not be read; see problems. */
   inputPhrase: InputPhraseView | null;
-  /** Null when prompt-build-config.json could not be read; see problems. */
+  /** Null when prompt_build_config.py could not be read; see problems. */
   promptBuild: PromptBuildView | null;
   agents: AgentSettingsView[];
   /** Every file that was skipped, in a stable order. Empty on a healthy tree. */
@@ -120,9 +126,12 @@ export async function readControlPlane(root = PI_ROOT): Promise<ControlPlane> {
     return inputPhraseView(modes.inputPhrase);
   }, null);
 
-  const promptBuild = await readSection("prompt-build-config.json", async (tellNote) => {
-    const file = await readObject(path.join(root, "prompt-build-config.json"), tellNote);
-    return promptBuildView(file.promptBuild);
+  const promptBuild = await readSection("prompt_build_config.py", async (tellNote) => {
+    const file = path.join(root, "prompt_build_config.py");
+    await seedPythonModule(file, tellNote);
+    const read = await readPromptBuildFile(file);
+    if (!read.ok) throw new SettingsError(read.error);
+    return promptBuildView(read.file);
   }, null);
 
   // Agents in parallel, problems collected in roster order so the report is stable.
@@ -242,36 +251,51 @@ export async function writeInputPhrase(incoming: unknown, root = PI_ROOT): Promi
   return inputPhraseView(record);
 }
 
+/**
+ * Writes only the two machine-owned lines (`ENABLED`, `SELECTED`) of prompt_build_config.py.
+ * Prompt and config text belong to the file: a body that changes either is refused with a
+ * pointer, because rewriting them would delete the comments and helpers the file exists for.
+ */
 export async function writePromptBuild(incoming: unknown, root = PI_ROOT): Promise<PromptBuildView> {
-  const file = path.join(root, "prompt-build-config.json");
-  const saved = await readObject(file);
-  const current = saved.promptBuild;
-  if (!current || typeof current !== "object" || Array.isArray(current)) {
-    throw new SettingsError("promptBuild is missing.");
+  const file = path.join(root, "prompt_build_config.py");
+  let text: string;
+  try {
+    text = await readText(file);
+  } catch (error) {
+    if (error instanceof SettingsError) throw error;
+    throw new SettingsError("Cannot read prompt_build_config.py.");
   }
+  const read = await readPromptBuildFile(file);
+  if (!read.ok) throw new SettingsError(read.error);
+
   const body = objectOf(incoming, "promptBuild");
   const enabled = boolOf(body.enabled, "promptBuild.enabled");
   const options = promptBuildOptionsOf(body.options);
   const on = options.filter((option) => option.enabled);
-  if (enabled && on.length !== 1) {
-    throw new SettingsError("promptBuild is on, so exactly one option must be on.");
-  }
-  const record: Record<string, unknown> = { ...(current as Record<string, unknown>), enabled };
+  if (on.length > 1) throw new SettingsError("promptBuild selects exactly one mode; turn the others off.");
+
   for (const option of options) {
-    const previous = record[option.name];
-    const base = previous && typeof previous === "object" && !Array.isArray(previous)
-      ? { ...(previous as Record<string, unknown>) }
-      : {};
-    record[option.name] = {
-      ...base,
-      enabled: option.enabled,
-      prompt: option.prompt,
-      config: configObjectOf(option.config, `${option.name}.config`),
-    };
+    const mode = read.file.modes[option.name];
+    const prompt = mode?.prompt ?? "";
+    const config = mode?.config ?? {};
+    if (option.prompt !== prompt) {
+      throw new SettingsError(`promptBuild.${option.name}.prompt is hand-edited: change it in ~/.pi/prompt_build_config.py.`);
+    }
+    if (configObjectOf(option.config, `${option.name}.config`) !== undefined) {
+      const incomingConfig = JSON.parse(option.config) as Record<string, unknown>;
+      if (JSON.stringify(incomingConfig) !== JSON.stringify(config)) {
+        throw new SettingsError(`promptBuild.${option.name}.config is hand-edited: change it in ~/.pi/prompt_build_config.py.`);
+      }
+    }
   }
-  saved.promptBuild = record;
-  await writeObject(file, saved);
-  return promptBuildView(record);
+
+  const selected = on.length === 1 ? on[0].name : "";
+  const next = rewriteSelection(text, { enabled, selected: on.length === 1 ? selected : undefined });
+  await writeModule(file, next);
+  forgetPromptBuildFile(file);
+  const after = await readPromptBuildFile(file);
+  if (!after.ok) throw new SettingsError(`prompt_build_config.py no longer runs: ${after.error}`);
+  return promptBuildView(after.file);
 }
 
 export async function writeAgentSettings(id: string, incoming: unknown, root = PI_ROOT): Promise<AgentSettingsView> {
@@ -374,22 +398,42 @@ function fieldView(key: string, value: unknown): FieldView {
   return { key, type: "string", value: typeof value === "string" ? value : "" };
 }
 
-function promptBuildView(section: unknown): PromptBuildView {
-  const record = objectOf(section, "promptBuild");
+/** The view of the Python module: modes from MODES ∪ the known names, the selection from SELECTED. */
+function promptBuildView(file: PromptBuildFile): PromptBuildView {
+  const names = promptBuildModeNames(file);
   return {
-    enabled: record.enabled === true,
-    options: PROMPT_BUILD_OPTIONS.map((name) => {
-      const option = record[name];
-      const body = option && typeof option === "object" && !Array.isArray(option) ? option as Record<string, unknown> : {};
-      const config = body.config && typeof body.config === "object" && !Array.isArray(body.config) ? body.config : {};
+    enabled: file.enabled,
+    readOnly: true,
+    selected: file.selected,
+    options: names.map((name) => {
+      const mode = file.modes[name];
       return {
         name,
-        enabled: body.enabled === true,
-        prompt: typeof body.prompt === "string" ? body.prompt : "",
-        config: JSON.stringify(config, null, 2),
+        enabled: file.selected === name,
+        prompt: mode?.prompt ?? "",
+        config: JSON.stringify(mode?.config ?? {}, null, 2),
       };
     }),
   };
+}
+
+/** prompt_build_config.py from the tracked sample, when a fresh host has none yet. */
+async function seedPythonModule(file: string, note?: (message: string) => void): Promise<void> {
+  try {
+    await readText(file);
+    return;
+  } catch (error) {
+    if (error instanceof SettingsError || !isMissing(error)) throw new SettingsError(`Cannot read ${path.basename(file)}.`);
+  }
+  const sample = path.join(path.dirname(file), "prompt_build_config.sample.py");
+  let text: string;
+  try {
+    text = await readText(sample);
+  } catch {
+    throw new SettingsError(`Cannot read ${path.basename(file)}.`);
+  }
+  await writeModule(file, text);
+  note?.(`${path.basename(file)} was missing — seeded from ${path.basename(sample)}.`);
 }
 
 function promptBuildOptionsOf(value: unknown): PromptBuildOptionView[] {
@@ -742,6 +786,18 @@ function isAbort(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   const name = (error as { name?: unknown }).name;
   return name === "AbortError" || name === "TimeoutError";
+}
+
+/** Writes text beside the target and renames, so a crash mid-write cannot truncate the module. */
+async function writeModule(file: string, text: string): Promise<void> {
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await writeText(tmp, text);
+    await rename(tmp, file);
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw describeFsError(file, error);
+  }
 }
 
 async function writeObject(file: string, value: Record<string, unknown>): Promise<void> {

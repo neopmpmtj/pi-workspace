@@ -50,7 +50,8 @@ const PER_HOST_PATTERNS: [string, RegExp][] = [
 	["dashboard pid", /(^|\/)\.dashboard-logs\//],
 	["process/id files", /\.pid$/],
 	["ledgers and databases", /\.(sqlite|sqlite3|db)$/],
-	["control-plane store", /^(config|input-phrase-config|prompt-build-config)\.json$/],
+	["control-plane store", /^(config|input-phrase-config)\.json$/],
+	["control-plane module", /^prompt_build_config\.py$/],
 	["cron store", /(^|\/)cron\/jobs\.json$/],
 	["model catalog/rates", /(^|\/)(models-store|model-rates)\.json$/],
 ];

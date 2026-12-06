@@ -2,7 +2,8 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { piRoot } from "../ledger/env.ts";
 import { inputPhraseFromSection, type InputPhrase } from "./input-phrase.ts";
-import { promptBuildFromSection, type PromptBuild } from "./prompt-build.ts";
+import { promptBuildFromFile, type PromptBuild } from "./prompt-build.ts";
+import { readPromptBuildFile } from "./prompt-build-file.ts";
 
 /** Pi workspace root (`~/.pi`), one level above the agent home. */
 export function globalConfigPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -14,9 +15,9 @@ export function inputPhraseConfigPath(env: NodeJS.ProcessEnv = process.env): str
   return path.join(piRoot(env), "input-phrase-config.json");
 }
 
-/** Selectable system-prompt section, beside config.json. */
+/** Selectable system-prompt section, beside config.json. A Python module, not JSON. */
 export function promptBuildConfigPath(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(piRoot(env), "prompt-build-config.json");
+  return path.join(piRoot(env), "prompt_build_config.py");
 }
 
 /** A configured word limit. Present only when the section is allowed to run. */
@@ -141,14 +142,23 @@ export async function readInputPhrase(env: NodeJS.ProcessEnv = process.env): Pro
 }
 
 /**
- * The promptBuild section in prompt-build-config.json, or null when the hook stays off.
- * Null when that file, the section, or enabled: true is missing or unreadable.
- * An enabled section still returns a conflict when the number of on options is not exactly one.
+ * The promptBuild section from prompt_build_config.py, or null when the section stays off.
+ * Null when the file is missing, does not run, ENABLED is not true, or the selection is
+ * unusable — the reason is printed by the caller, never thrown into the turn.
  */
 export async function readPromptBuild(env: NodeJS.ProcessEnv = process.env): Promise<PromptBuild | null> {
-  const record = await readEnabledSection("promptBuild", env, promptBuildConfigPath(env));
-  if (!record) return null;
-  return promptBuildFromSection(record);
+  const read = await readPromptBuildFile(promptBuildConfigPath(env));
+  if (!read.ok || !read.file.enabled) return null;
+  return promptBuildFromFile(read.file);
+}
+
+/** Same read, keeping the reason a broken module gives — for `pi-config` and the site. */
+export async function readPromptBuildWithReason(env: NodeJS.ProcessEnv = process.env): Promise<
+  { ok: true; promptBuild: PromptBuild | null } | { ok: false; error: string }
+> {
+  const read = await readPromptBuildFile(promptBuildConfigPath(env));
+  if (!read.ok) return { ok: false, error: read.error };
+  return { ok: true, promptBuild: read.file.enabled ? promptBuildFromFile(read.file) : null };
 }
 
 async function readGate(name: string, env: NodeJS.ProcessEnv): Promise<InputGate | null> {

@@ -320,7 +320,8 @@ These were real bugs in this tree. Do not put them back.
 - One ignore file only: `~/.pi/.gitignore`. The per-agent-home `.gitignore` files were
   folded into it on 2026-11-19; do not recreate them. Only vendored `apps-scripts/`
   projects keep their own.
-- Modes live in `prompt-build-config.json`. Phrases live in `input-phrase-config.json`. Do not
+- Modes live in `prompt_build_config.py` (Python: `SELECTED` + `MODES`; only `SELECTED`/`ENABLED` are
+  machine-written, prompt text is hand-edited). Phrases live in `input-phrase-config.json`. Do not
   describe `~/.pi/html` on `:3000` as current.
 
 ## Open work
