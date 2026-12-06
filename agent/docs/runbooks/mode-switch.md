@@ -175,6 +175,16 @@ characters, must not be a slash command or a code block.
 - **status** — a question about the mode with a state word: "what mode are you on", "what mode
   are we running on", "what is the current mode", "which mode is active", "mode status",
   "qual é o modo atual", "em que modo estás".
+- **list** — asks for the modes themselves: "how many modes do we have; list them enumerated",
+  "list modes", "what modes are there", "show me the available modes", "enumerate the modes",
+  "quais os modos existem", "lista os modos". One CLI call, and the answer is the enumeration
+  with the current mode marked — no tool calls, no thinking:
+  ```
+  [mode]  6 modes · on: 2-Development
+  1. 1-Personal
+  2. 2-Development  ← on
+  …
+  ```
 - **Not matched** on purpose: "the mode of transport is the train", "I use dark mode in vim",
   "what mode do you recommend for vim", "commit the changes to mode.ts", and any long
   paragraph that merely mentions a mode.
@@ -189,6 +199,7 @@ refusal is the honest answer and it lists the modes that exist.
 | "what mode are you on" | 1 | ~90 ms | yes, one short line |
 | "change your mode to development" | 3 | ~275 ms | yes, one short line |
 | "change your mode to turbo" (no such mode) | 1 | ~100 ms | yes, one short line quoting the modes |
+| "how many modes / list them" | 1 | ~100 ms | none, `answer: hook` (a 5-tool-call, ~17k-token turn before) |
 | same status, `answer: hook` | 1 | ~100 ms | **none** |
 | a whole `pi -p` turn, status | 1 | ~1.7 s total (node + flash turn) | "Mode: 1-Personal." |
 | a whole `pi -p` turn, change | 3 | ~2 s total | "Done — mode is now 3-Work." |

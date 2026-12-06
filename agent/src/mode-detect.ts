@@ -10,7 +10,7 @@
 import { cleanPrompt } from "./prompt-text.ts";
 
 /** What the message asked for. */
-export type ModeRequest = { kind: "status" } | { kind: "change"; mode: string };
+export type ModeRequest = { kind: "status" } | { kind: "list" } | { kind: "change"; mode: string };
 
 /** A mode request is short. Longer text is prose that happens to mention a mode. */
 const MAX_CHARS = 160;
@@ -37,6 +37,15 @@ const CHANGE_PATTERNS = [
   new RegExp(`^\\s*(?:please\\s+|por favor\\s+)?(?:set|put|seta|muda|mudar|troca|trocar|coloca|colocar)\\s+(?:the\\s+|your\\s+|o\\s+|teu\\s+|tua\\s+)?(?:${MODE})\\s+${TOKEN}\\s*[.!]?\\s*$`, "iu"),
 ];
 
+// "how many modes", "list the modes", "quais os modos existem", "list them enumerated".
+// A list request names modes and asks for them; it never names a target mode.
+const LIST_PATTERNS = [
+  /\b(?:how many|quantos|quantas)\s+(?:modes|modos)\b/iu,
+  /\b(?:list|lists|listing|enumerate|enumerated|enumera|lista|listas|listar|show|mostra|mostrar|diz|tell)\b[^\n]{0,40}\b(?:modes|modos|them)\b/iu,
+  /\b(?:modes|modos)\b[^\n]{0,30}\b(?:available|dispon[ií]veis|existem|existe|are there|há|ha)\b/iu,
+  /\b(?:what|which|quais|que)\s+(?:modes|modos)\b/iu,
+];
+
 const STATE_WORD = /\b(?:are you|are we|am i|is it|is the agent|is pi|running|current|actual|atual|now|active|estamos|estás|estou|set|using)\b/iu;
 
 /** A question about the mode that is on, rather than a statement or an unrelated use of "mode". */
@@ -61,6 +70,9 @@ export function detectModeRequest(text: string): ModeRequest | null {
   for (const pattern of CHANGE_PATTERNS) {
     const mode = modeToken(pattern.exec(cleaned)?.[1]);
     if (mode) return { kind: "change", mode };
+  }
+  if (/\b(?:modes|modos)\b/iu.test(cleaned) && LIST_PATTERNS.some((pattern) => pattern.test(cleaned))) {
+    return { kind: "list" };
   }
   return isModeQuestion(cleaned) ? { kind: "status" } : null;
 }

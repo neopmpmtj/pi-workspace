@@ -161,7 +161,7 @@ export async function runModeRequest(text: string, options: ModeRunOptions = {})
   const finish = (ok: boolean, state: ModeState | null, result: CliResult, reason: string | null): ModeOutcome =>
     buildOutcome(request, ok, state, result, reason, calls, Date.now() - started);
 
-  if (request.kind === "status") {
+  if (request.kind === "status" || request.kind === "list") {
     const result = await call(["get", "promptBuild", "--json"]);
     if (!result.ok) return finish(false, null, result, failureReason(result, "status"));
     const state = parseModeState(result.stdout);
@@ -230,7 +230,7 @@ function buildOutcome(
 ): ModeOutcome {
   const mode = state?.mode ?? (request.kind === "change" ? request.mode : null);
   const section = state ? (state.enabled ? "promptBuild on" : "promptBuild off") : "";
-  const subject = request.kind === "change" ? `change to "${request.mode}"` : "status";
+  const subject = request.kind === "change" ? `change to "${request.mode}"` : request.kind === "list" ? "list modes" : "status";
   const trace = `[mode]  ${subject} → ${ok ? "ok" : "FAILED"}${mode && ok ? ` ${mode}` : ""} · ${calls} cli · ${ms} ms`;
   return {
     request,
@@ -241,9 +241,18 @@ function buildOutcome(
     calls,
     ms,
     trace,
-    answer: ok ? answerLine(mode, section, request.kind) : `[mode]  ${failureHead(request)}: ${reason}`,
-    ack: ok ? ackSuccess(request, mode, section) : ackFailure(request, reason),
+    answer: ok
+      ? (request.kind === "list" && state ? modeList(state) : answerLine(mode, section, request.kind))
+      : `[mode]  ${failureHead(request)}: ${reason}`,
+    ack: ok ? ackSuccess(request, mode, section, state) : ackFailure(request, reason),
   };
+}
+
+/** The enumerated answer: one line per mode, the current one marked. */
+export function modeList(state: ModeState): string {
+  const head = `[mode]  ${state.options.length} modes · on: ${state.mode ?? "none"}${state.enabled ? "" : " (promptBuild off)"}`;
+  const rows = state.options.map((name, index) => `${index + 1}. ${name}${name === state.mode ? "  ← on" : ""}`);
+  return [head, ...rows].join("\n");
 }
 
 function answerLine(mode: string | null, section: string, kind: ModeRequest["kind"]): string {
@@ -252,27 +261,38 @@ function answerLine(mode: string | null, section: string, kind: ModeRequest["kin
 }
 
 function failureHead(request: ModeRequest): string {
-  return request.kind === "change" ? `change to ${request.mode} did not happen` : "status not read";
+  if (request.kind === "change") return `change to ${request.mode} did not happen`;
+  return request.kind === "list" ? "the mode list was not read" : "status not read";
 }
 
-function ackSuccess(request: ModeRequest, mode: string | null, section: string): string {
-  const state = section ? ` (${section})` : "";
+function ackSuccess(request: ModeRequest, mode: string | null, section: string, state: ModeState | null): string {
+  const tail = section ? ` (${section})` : "";
+  if (request.kind === "list" && state) {
+    return [
+      "Already read by the pi-config CLI: the modes are listed below.",
+      "Print this list exactly as it is, nothing else, no tool calls:",
+      "",
+      modeList(state),
+    ].join("\n");
+  }
   if (request.kind === "change") {
     return [
-      `Already executed by the pi-config CLI, which succeeded: the agent's mode is now "${mode}"${state}.`,
+      `Already executed by the pi-config CLI, which succeeded: the agent's mode is now "${mode}"${tail}.`,
       `Reply in one short line, for example: Done — mode is now ${mode}.`,
       "Do not run a tool, do not verify, do not explain.",
     ].join("\n");
   }
   return [
-    `Already executed by the pi-config CLI, which succeeded: the agent's mode is "${mode}"${state}.`,
+    `Already executed by the pi-config CLI, which succeeded: the agent's mode is "${mode}"${tail}.`,
     `Reply in one short line, for example: Mode: ${mode}.`,
     "Do not run a tool, do not explain.",
   ].join("\n");
 }
 
 function ackFailure(request: ModeRequest, reason: string | null): string {
-  const what = request.kind === "change" ? `the change to "${request.mode}"` : "reading the mode";
+  const what = request.kind === "change"
+    ? `the change to "${request.mode}"`
+    : request.kind === "list" ? "reading the mode list" : "reading the mode";
   return [
     `Already executed by the pi-config CLI, which FAILED: ${what} did not happen.`,
     `What the CLI said: ${reason ?? "no output"}`,

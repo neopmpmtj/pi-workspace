@@ -100,6 +100,24 @@ describe("detectModeRequest - status", () => {
   }
 });
 
+describe("detectModeRequest - list", () => {
+  for (const text of [
+    "How many modes do we have; list them enumerated.",
+    "how many modes are there",
+    "list the modes",
+    "list modes",
+    "show me the available modes",
+    "enumerate the modes",
+    "what modes are there?",
+    "quais os modos existem",
+    "lista os modos",
+  ]) {
+    it(`reads ${JSON.stringify(text.slice(0, 48))} as a list request`, () => {
+      assert.deepEqual(detectModeRequest(text), { kind: "list" });
+    });
+  }
+});
+
 describe("detectModeRequest - leaves ordinary text alone", () => {
   for (const text of [
     "the mode of transport is the train",
