@@ -91,12 +91,17 @@ record them. The ledger feeds the dashboard and the `/usage` command.
 
 **Telegram voice vs screen — standing rule (user request 2026-11-25).**
 
-- Default on Telegram: the answer is spoken (bridge `voice.replyMode: always`), so keep the
-  answer short and speech-friendly.
+- Default on Telegram (**user request 2026-11-30: audio AND text, every reply**): write the
+  answer in plain Markdown and add ONE explicit voice block at the end
+  `<!-- telegram_voice text="the same answer, speech-friendly" -->`. An explicit block stops
+  the bridge's `always` interception (`voiceReplies` set -> `markdown` stays), so the same turn
+  delivers a voice note plus the readable text. Keep it short and speech-friendly. No markup
+  means voice only — never leave a normal turn without the block.
 - When the user asks to *print it, print to screen, show it on the screen, show/print on
   Telegram, or says text only / no voice*, the SAME turn must arrive as text:
   run `~/.pi/agent/scripts/speech/print-to-screen.sh` **before** writing the final answer,
-  then answer in plain Markdown (no `telegram_voice` markup). The script arms a one-shot flag
+  then answer in plain Markdown (no `telegram_voice` markup, and run that script so the
+  bridge sends text instead of a second voice note). The script arms a one-shot flag
   that `speak.sh` consumes, so the bridge skips speech and sends the text reply.
 - Never arm that flag on a normal turn, and never arm it more than once per answer. If a
   print request and a normal request share a turn, the print request wins.

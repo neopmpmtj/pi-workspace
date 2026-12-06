@@ -80,6 +80,26 @@ Reading is the bottleneck, so reply *shape* matters as much as delivery:
 - Anything genuinely important gets written to a file **and** said, because the file survives
   and the speech is how the user receives it.
 
+## 4a. Dual delivery — audio and text on every normal reply (user request 2026-11-30)
+
+The user wants both: the voice note *and* the same answer readable in the chat. With
+`voice.replyMode: always` the bridge intercepts any text reply that has no `telegram_voice`
+block and converts the whole answer to voice (`dist/lib/queue.js`, `voiceInterceptionGuard`).
+An **explicit** block sets `voiceReplies`, the guard turns false, and `markdown` survives
+(`planTelegramVoiceReply` in `dist/lib/outbound-markup.js`). Delivery order is text first, then
+the voice note.
+
+So the default on every Telegram turn is:
+
+```
+answer in plain Markdown
+<!-- telegram_voice text="the same answer, short and speech-friendly" -->
+```
+
+`text="..."` is an attribute payload (`parseTolerantTelegramAttributes`); no double quotes or
+newlines inside it. Keep the spoken version shorter than the written one when the answer lists
+things. "Print it" still wins and still uses section 4b — one text reply, no voice note.
+
 ## 4b. Print to screen — one text-only reply on request
 
 The bridge has no per-turn "text instead of voice" switch: with
