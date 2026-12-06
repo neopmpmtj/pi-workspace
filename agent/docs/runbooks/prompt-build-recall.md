@@ -12,20 +12,25 @@ run starts.
 | Parser | `agent/src/prompt-build.ts` (`promptRecallFromSection`) |
 | Renderer | `agent/extensions/prompt-build/index.ts` |
 | Text producer | `agent/scripts/get-last-session-id/get-last-session-id.py` |
+| Script config | `agent/scripts/get-last-session-id/config.json` — presentation only (timestamps, header style) |
 | Sample | `prompt-build-config.sample.json` (`recall.enabled: false`) |
+
+**One knob.** `last-n-interactions` lives only in `prompt-build-config.json`. The extension passes it
+as `-n`, and the script falls back to the same value when run by hand — `-n` overrides both.
+The script's own `config.json` deliberately has no `last-n-interactions` key, so the two cannot drift.
 
 ## The setting
 
 ```json
 "promptBuild": {
   "enabled": true,
-  "recall": { "enabled": true, "interactions": 3, "maxChars": 6000 },
+  "recall": { "enabled": true, "last-n-interactions": 3, "maxChars": 6000 },
   "2-Development": { "enabled": true, ... }
 }
 ```
 
 - `enabled` — only boolean `true` counts. Missing/`false` = no recall section at all.
-- `interactions` — how many me→you exchanges of the previous session (default 3). `0` is off.
+- `last-n-interactions` — how many me→you exchanges of the previous session (default 3). `0` is off.
 - `maxChars` — soft cap on the block: oldest exchanges are dropped first, then the head is
   truncated with `…[truncated]`. `0` or missing = no cap.
 
@@ -42,7 +47,7 @@ projects stay out of it.
 
 ## Cost and caching
 
-The script runs once per (previous file, mtime, interactions, maxChars) and the block is
+The script runs once per (previous file, mtime, last-n-interactions, maxChars) and the block is
 memoised in the extension process: first turn ≈ 100 ms for the python call, later turns
 ≈ 2 ms. The text is identical for the whole session, so it stays in the provider's prompt
 cache instead of being re-billed at full input price.

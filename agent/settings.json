@@ -59,6 +59,6 @@
     "npm:@llblab/pi-telegram"
   ],
   "extensionChangelogVersions": {
-    "{\"source\":\"npm:@llblab/pi-telegram\",\"scope\":\"user\"}": "0.60.1"
+    "{\"source\":\"npm:@llblab/pi-telegram\",\"scope\":\"user\"}": "0.62.1"
   }
 }

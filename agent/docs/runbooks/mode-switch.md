@@ -16,6 +16,7 @@ session-level layer: the selected option contributes one section to the system p
 | `3-Work` | work |
 | `4-Automatic` | left blank for the agent to drive |
 | `5-Research` | research; prompt left blank until filled |
+| `6-Plan` | plan first: steps, files, risks, then wait for approval |
 
 ```json
 "promptBuild": { "enabled": true,
@@ -23,7 +24,8 @@ session-level layer: the selected option contributes one section to the system p
   "2-Development": { "enabled": false, "prompt": "", "config": {} },
   "3-Work":        { "enabled": false, "prompt": "", "config": {} },
   "4-Automatic":   { "enabled": false, "prompt": "", "config": {} },
-  "5-Research":    { "enabled": false, "prompt": "", "config": {} } }
+  "5-Research":    { "enabled": false, "prompt": "", "config": {} },
+  "6-Plan":        { "enabled": false, "prompt": "", "config": {} } }
 ```
 
 Exactly one option is on while the section is on. `promptBuild.enabled: false` means the
@@ -128,7 +130,7 @@ the mode did **not** change:
 
 ```text
 Already executed by the pi-config CLI, which FAILED: the change to "turbo" did not happen.
-What the CLI said: no mode "turbo" · promptBuild has 1-Personal, 2-Development, 3-Work, 4-Automatic, 5-Research
+What the CLI said: no mode "turbo" · promptBuild has 1-Personal, 2-Development, 3-Work, 4-Automatic, 5-Research, 6-Plan
 Reply in one short line saying it did not change, quoting that reason. Do not claim success, do not retry, do not run a tool.
 ```
 

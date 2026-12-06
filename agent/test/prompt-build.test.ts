@@ -94,8 +94,8 @@ describe("promptBuild section", () => {
 
 describe("promptBuild recall slice", () => {
   it("is off unless enabled is boolean true", () => {
-    assert.equal(promptRecallFromSection({ recall: { enabled: false, interactions: 3 } }), null);
-    assert.equal(promptRecallFromSection({ recall: { enabled: "true", interactions: 3 } }), null);
+    assert.equal(promptRecallFromSection({ recall: { enabled: false, "last-n-interactions": 3 } }), null);
+    assert.equal(promptRecallFromSection({ recall: { enabled: "true", "last-n-interactions": 3 } }), null);
     assert.equal(promptRecallFromSection({}), null);
     assert.equal(promptRecallFromSection({ recall: [] }), null);
   });
@@ -106,17 +106,17 @@ describe("promptBuild recall slice", () => {
 
   it("takes interactions and maxChars from the file, and refuses a zero count", () => {
     assert.deepEqual(
-      promptRecallFromSection({ recall: { enabled: true, interactions: 5, maxChars: 1200 } }),
+      promptRecallFromSection({ recall: { enabled: true, "last-n-interactions": 5, maxChars: 1200 } }),
       { interactions: 5, maxChars: 1200 },
     );
-    assert.equal(promptRecallFromSection({ recall: { enabled: true, interactions: 0 } }), null);
-    assert.equal(promptRecallFromSection({ recall: { enabled: true, interactions: -2 } }), null);
+    assert.equal(promptRecallFromSection({ recall: { enabled: true, "last-n-interactions": 0 } }), null);
+    assert.equal(promptRecallFromSection({ recall: { enabled: true, "last-n-interactions": -2 } }), null);
   });
 
   it("does not fight the one-mode rule", () => {
     const result = promptBuildFromSection({
       enabled: true,
-      recall: { enabled: true, interactions: 2 },
+      recall: { enabled: true, "last-n-interactions": 2 },
       "2-Development": entry(true, "stay brief"),
       "3-Work": entry(false),
     });
@@ -128,7 +128,7 @@ describe("promptBuild recall slice", () => {
   it("still reports recall while the modes conflict", () => {
     const result = promptBuildFromSection({
       enabled: true,
-      recall: { enabled: true, interactions: 4 },
+      recall: { enabled: true, "last-n-interactions": 4 },
       "1-Personal": entry(true, "mine"),
       "3-Work": entry(true, "work"),
     });

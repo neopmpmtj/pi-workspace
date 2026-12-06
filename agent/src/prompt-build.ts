@@ -19,14 +19,18 @@ export interface PromptBuild {
 
 /**
  * promptBuild.recall — a separate switch, not a sixth mode, so it can stay on while any
- * single mode is on. `enabled: true` is required; `interactions` is how many me->you
+ * single mode is on. `enabled: true` is required; `last-n-interactions` is how many me->you
  * exchanges of the previous session are rendered (default 3); `maxChars` is a soft cap on
  * the rendered block (0 or missing = no cap).
  */
 export interface PromptRecall {
+  /** The parsed `last-n-interactions` count. */
   interactions: number;
   maxChars: number;
 }
+
+/** The config key this slice reads. One name, one place. */
+export const RECALL_COUNT_KEY = "last-n-interactions";
 
 /** How many exchanges recall shows when the config omits the number. */
 const DEFAULT_RECALL_INTERACTIONS = 3;
@@ -37,7 +41,7 @@ export function promptRecallFromSection(record: Record<string, unknown>): Prompt
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const body = raw as Record<string, unknown>;
   if (body.enabled !== true) return null;
-  const interactions = positiveInteger(body.interactions, DEFAULT_RECALL_INTERACTIONS);
+  const interactions = positiveInteger(body[RECALL_COUNT_KEY], DEFAULT_RECALL_INTERACTIONS);
   if (interactions < 1) return null;
   return { interactions, maxChars: positiveInteger(body.maxChars, 0) };
 }

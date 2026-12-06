@@ -3,7 +3,7 @@
     "enabled": true,
     "recall": {
       "enabled": false,
-      "interactions": 3,
+      "last-n-interactions": 3,
       "maxChars": 6000
     },
     "1-Personal": {
@@ -29,6 +29,11 @@
     "5-Research": {
       "enabled": false,
       "prompt": "",
+      "config": {}
+    },
+    "6-Plan": {
+      "enabled": false,
+      "prompt": "We are in Plan mode: agree the plan before acting. Outline the steps, the files and commands involved, and the risks in a few short lines, then wait for approval and make no changes until it is given.",
       "config": {}
     }
   }

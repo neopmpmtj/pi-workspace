@@ -12,10 +12,12 @@ Session lookup — it finds the last session from any directory:
 Agent home: --dir, else $PWD when it holds a sessions/ folder, else $PI_CODING_AGENT_DIR,
 else ~/.pi/agent.
 
-Interactions are driven by config.json next to this script: `interactions: 0` prints the
-session only, anything else prints that many exchanges after it (factory default 1). An
-interaction is one user message plus the assistant text that follows it — no thinking, no
-tool calls, no tool results, no system prompt, no injected custom_message context.
+How many interactions: `-n N` on the command line, else `promptBuild.recall.last-n-interactions`
+in `<pi-root>/prompt-build-config.json` (the same number the prompt-build extension puts in
+the system prompt — one knob, one place), else 1. `0` prints the session only. An interaction
+is one user message plus the assistant text that follows it — no thinking, no tool calls, no
+tool results, no system prompt, no injected custom_message context. This script's own
+config.json holds only presentation: timestamps, header style, a pinned session.
 
 Examples
     get-last-session-id.py                    # id + path + last interaction
@@ -47,7 +49,6 @@ HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "config.json"
 
 CONFIG_DEFAULTS = {
-    "interactions": 1,      # 0 = session only
     "include_timestamps": True,
     "header_style": "markdown",   # markdown | plain
     "session": None,        # explicit .jsonl, else newest
@@ -179,6 +180,28 @@ def find_session(agent_home: Path, session_id: str | None) -> Path:
 # ── interactions ─────────────────────────────────────────────────────────────────────────
 
 
+def shared_interactions(agent_home: Path) -> int | None:
+    """promptBuild.recall."last-n-interactions" from <pi-root>/prompt-build-config.json.
+
+    That file is the ONE place the number lives: the prompt-build extension asks for it
+    explicitly, and this script falls back to it so a hand run shows the same exchanges.
+    None when the file, the slice, or the number is missing.
+    """
+    candidate = agent_home.parent / "prompt-build-config.json"
+    try:
+        parsed = json.loads(candidate.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    section = parsed.get("promptBuild") if isinstance(parsed, dict) else None
+    recall = section.get("recall") if isinstance(section, dict) else None
+    if not isinstance(recall, dict):
+        return None
+    value = recall.get("last-n-interactions")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
 def text_of(message: dict) -> str:
     """Only the visible text blocks of a message, in order."""
     content = message.get("content")
@@ -292,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--session", help="session .jsonl path (default: newest, or config 'session')")
     ap.add_argument("--session-id", help="session uuid instead of a path")
     ap.add_argument("-n", "--n", "--last", dest="n", type=int, metavar="N",
-                    help="interactions to print; 0 = none (default: config 'interactions', else 1)")
+                    help="interactions to print; 0 = none (default: promptBuild.recall.last-n-interactions, else 1)")
     ap.add_argument("--no-interactions", action="store_true", help="session only")
     ap.add_argument("--id-only", action="store_true", help="print only the uuid")
     ap.add_argument("--path-only", action="store_true", help="print only the .jsonl path")
@@ -311,14 +334,16 @@ def main(argv: list[str] | None = None) -> int:
     cfg_path = Path(args.config).expanduser() if args.config else CONFIG_PATH
     cfg = load_config(cfg_path)
 
-    count = args.n if args.n is not None else int(cfg.get("interactions") or 0)
+    agent_home = resolve_agent_home(args, cfg)
+    count = args.n if args.n is not None else shared_interactions(agent_home)
+    if count is None:
+        count = 1
     if count < 0:
         raise SystemExit("[FAIL] --n must be >= 0")
     if args.no_interactions or args.id_only or args.path_only or args.all:
         count = 0
     timestamps = bool(cfg.get("include_timestamps", True)) and not args.no_timestamps
 
-    agent_home = resolve_agent_home(args, cfg)
     target_cwd = Path(args.cwd).expanduser() if args.cwd else Path.cwd()
     if not target_cwd.is_absolute():
         target_cwd = Path.cwd() / target_cwd

@@ -47,7 +47,7 @@ Adding a sibling: `fetch:publications`, then a row in `control/agents.ts` if it 
 | `input-phrase-config.json` | `input-phrase-config.sample.json` |
 | `prompt-build-config.json` | `prompt-build-config.sample.json` |
 
-`prompt-build-config.json` also carries `promptBuild.recall` (`enabled`, `interactions`, `maxChars`) — the previous session's last exchanges as `sections.prompt_build_recall` (runbook: `agent/docs/runbooks/prompt-build-recall.md`).
+`prompt-build-config.json` also carries `promptBuild.recall` (`enabled`, `last-n-interactions`, `maxChars`) — the previous session's last exchanges as `sections.prompt_build_recall` (runbook: `agent/docs/runbooks/prompt-build-recall.md`).
 
 Gates in `config.json`: `modeSwitch`, `lessThanInputWords`, `inputContainsPath` / `Url` / `Email`, `calendarNode`, `reminderNode`. `inputPhrase` and `promptBuild` are separate files. A missing live file is seeded from the sample on first `pi-config` / `:8786` read.
 

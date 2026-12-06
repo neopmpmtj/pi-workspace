@@ -21,7 +21,7 @@ protected from `/archive` — see "Protecting or archiving a doc" at the bottom.
 | [pi-config-terminal-toggles.md](pi-config-terminal-toggles.md) | `pi-config` from bash: every gate, mode and phrase |
 | [agent-sudo-passwordless.md](agent-sudo-passwordless.md) | passwordless sudo for the agent: the `host-sudo-mode.sh` toggle, why OFF is free and ON costs a password, the narrow-rule and askpass alternatives, actions still handed back to the human |
 | [prompt-build-recall.md](prompt-build-recall.md) | the previous session's last N exchanges pre-loaded into the system prompt (`promptBuild.recall`): setting, which session counts as previous, cost/caching, failure modes |
-| [mode-switch.md](mode-switch.md) | the mode-switch hook (1-Personal … 5-Research) |
+| [mode-switch.md](mode-switch.md) | the mode-switch hook (1-Personal … 5-Research, 6-Plan) |
 
 ## Topic runbooks
 

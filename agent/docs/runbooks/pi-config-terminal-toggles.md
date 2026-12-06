@@ -82,9 +82,9 @@ input-phrase-config.json
 
 prompt-build-config.json
   promptBuild.enabled
-  promptBuild.<1-Personal|2-Development|3-Work|4-Automatic|5-Research>.enabled   exactly one
-  promptBuild.<1-Personal|2-Development|3-Work|4-Automatic|5-Research>.prompt
-  promptBuild.<1-Personal|2-Development|3-Work|4-Automatic|5-Research>.config    a JSON object, stored as an object
+  promptBuild.<1-Personal|2-Development|3-Work|4-Automatic|5-Research|6-Plan>.enabled   exactly one
+  promptBuild.<1-Personal|2-Development|3-Work|4-Automatic|5-Research|6-Plan>.prompt
+  promptBuild.<1-Personal|2-Development|3-Work|4-Automatic|5-Research|6-Plan>.config    a JSON object, stored as an object
 
 agent.<id>.{provider,model,thinking,tools,enabledModels,extensions,packages}
   <id>: cos | image-describer | web-master | tasks | google-workspace
