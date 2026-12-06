@@ -444,6 +444,36 @@ export function formatStats(stats: PlanStats[]): string {
     .join("\n\n");
 }
 
+/**
+ * Compact context for the system prompt: what a session with no memory must know
+ * the moment it starts. Null when the store has never been written to.
+ */
+export function storeBlock(dir: string = storeDir(), limit = 20): string | null {
+  replayJournal(dir);
+  const all = listPlans({ all: true, dir });
+  if (all.length === 0) return null;
+  const open = all.filter((plan) => plan.status !== "closed");
+  const closed = all.length - open.length;
+  const lines: string[] = [];
+  if (open.length === 0) {
+    lines.push("No open plans.");
+  } else {
+    lines.push(`${open.length} open plan(s):`);
+    for (const plan of open.slice(0, limit)) {
+      const done = plan.steps.filter((step) => step.state === "done").length;
+      const next = plan.steps.find((step) => step.state !== "done");
+      lines.push(
+        `- ${plan.id} · ${plan.status} · ${done}/${plan.steps.length} done · last edit ${day(plan.updated)} · ` +
+          `${next ? `next ${next.ordinal}. ${next.text}` : "no open steps"} · ${plan.title}`,
+      );
+    }
+    if (open.length > limit) lines.push(`- and ${open.length - limit} more (see /plan list)`);
+  }
+  if (closed > 0) lines.push(`${closed} closed plan(s) stay ignored unless named by id.`);
+  lines.push("Write through scripts/plan.ts or /plan; never edit the store by hand.");
+  return lines.join("\n");
+}
+
 /** Markdown view written to plans/<id>/PLAN.md and printed by /plan show. */
 export function renderPlan(plan: Plan): string {
   const done = plan.steps.filter((s) => s.state === "done").length;

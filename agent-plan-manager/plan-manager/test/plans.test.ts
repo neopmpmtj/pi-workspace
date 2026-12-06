@@ -23,6 +23,7 @@ import {
   resumePlan,
   setStepState,
   slugify,
+  storeBlock,
 } from "../src/plans.ts";
 
 function store(): string {
@@ -171,6 +172,32 @@ test("an empty store lists nothing instead of failing", () => {
     assert.match(formatList([], dir), /No plans yet/);
     assert.match(formatStats([]), /No plans yet/);
     assert.equal(replayJournal(dir), 0);
+  } finally {
+    done(dir);
+  }
+});
+
+test("the system-prompt block lists open plans and hides closed ones", () => {
+  const dir = store();
+  try {
+    assert.equal(storeBlock(dir), null);
+    const first = createPlan("First plan", { dir });
+    appendStep(first.id, "Do the thing", dir);
+    const second = createPlan("Second plan", { dir });
+    pausePlan(second.id, "waiting", dir);
+    const third = createPlan("Old plan", { dir });
+    closePlan(third.id, "done", dir);
+
+    const block = storeBlock(dir);
+    assert.ok(block);
+    assert.match(block, /2 open plan\(s\):/);
+    assert.match(block, /first-plan · active · 0\/1 done .* next 1\. Do the thing/);
+    assert.match(block, /second-plan · paused/);
+    assert.doesNotMatch(block, /old-plan/);
+    assert.match(block, /1 closed plan\(s\) stay ignored/);
+    assert.match(block, /never edit the store by hand/);
+
+    assert.match(storeBlock(dir, 1) ?? "", /and 1 more/);
   } finally {
     done(dir);
   }

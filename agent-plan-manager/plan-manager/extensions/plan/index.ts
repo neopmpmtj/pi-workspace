@@ -5,7 +5,7 @@
 // in src/plan-commands.ts, which scripts/plan.ts also calls.
 import { writeSync } from "node:fs";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { PlanError, replayJournal } from "../../src/plans.ts";
+import { PlanError, replayJournal, storeBlock } from "../../src/plans.ts";
 import { PLAN_HELP, runPlanCommand } from "../../src/plan-commands.ts";
 import { recordCommandIfUnsaved } from "../../src/session-command.ts";
 
@@ -18,6 +18,19 @@ export default function registerPlan(pi: ExtensionAPI): void {
       replayJournal();
     } catch (error) {
       // A journal problem must not stop the session; /plan will report it.
+      process.stderr.write(`plan store: ${(error as Error).message}\n`);
+    }
+  });
+
+  // A session starts with no memory. Hand it the open plans, every run, so
+  // "what is open" and "carry on with X" need no first tool call.
+  pi.on("before_agent_start", async (event) => {
+    try {
+      const block = storeBlock();
+      if (block === null) delete event.systemPromptOptions.sections.plan_store;
+      else event.systemPromptOptions.sections.plan_store = block;
+    } catch (error) {
+      // A broken store must not block the turn; the model can still run /plan.
       process.stderr.write(`plan store: ${(error as Error).message}\n`);
     }
   });

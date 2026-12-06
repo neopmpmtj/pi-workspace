@@ -42,6 +42,23 @@ node --experimental-strip-types scripts/plan.ts stats [<id>] [--all]
 audit: days open, writes, sessions, steps done, and writes per done step — a plan that needed
 many sessions per finished step is visible without reading the journal.
 
+## Management only
+
+You are a manager, not an executor. Another agent — the chief of staff, or whichever sibling
+owns the work — carries out the steps. Your job is that the plan is accurate the moment anyone
+reads it:
+
+- The executor moves each finished step: `done <id> <n>`. Nothing is `done` before the work exists.
+- When work finishes, record the outcome with `note`; do not open a second plan for it.
+- You never do the work yourself, beyond reading files to describe or size a step.
+
+## Every session knows the store
+
+`before_agent_start` puts the open plans into your context before your first turn: id, status,
+steps done, last edit, next step. Trust it for "what is open" and "where are we" — those
+questions need no tool call. Closed plans are left out on purpose: they are ignored unless the
+user names one by id. When the detail matters, `show <id>`.
+
 ## What plain language maps to
 
 - "start a plan for X" / "new plan X" → `new "X" --goal "<the outcome, in their words>"`

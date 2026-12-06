@@ -61,7 +61,7 @@ Gates in `config.json`: `modeSwitch`, `lessThanInputWords`, `inputContainsPath` 
 | image-describer | `agent-image-describer/image-describer` | `pi-image-describer` | `:8788` (Vite UI `:5173`) |
 | web-master | `agent-web-master/web-master` | `pi-web-master` | `:8789` |
 | tasks-agent | `agent-tasks-agent/tasks-agent` | `pi-tasks-agent` | `:8791` |
-| plan-manager | `agent-plan-manager/plan-manager` | `pi-plan-manager` | none; deterministic `/plan` verbs over a machine-local `plans/plans.sqlite` + append-only `journal.jsonl` |
+| plan-manager | `agent-plan-manager/plan-manager` | `pi-plan-manager` | none; deterministic `/plan` verbs over a machine-local `plans/plans.sqlite` + append-only `journal.jsonl`; its prompt gets the open-plan block at every run start |
 | sm-google-workspace | `agent-gog-workspace-agents/sm-google-workspace/sm-google-workspace` | `pi-sm-google-workspace` | none |
 | audio-creator | `agent-audio-creator/audio-creator` | `pi-audio-creator` | none (no dashboard); renders WAV cues through `apps-scripts/make-tone-ding` |
 | template-new-agent | `agent-template-new-agent/template-new-agent` | `pi-template-new-agent` (seed, not a live sibling) | default `:8792` if you run it |
