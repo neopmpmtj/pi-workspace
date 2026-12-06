@@ -1,6 +1,11 @@
 {
   "promptBuild": {
     "enabled": true,
+    "recall": {
+      "enabled": false,
+      "interactions": 3,
+      "maxChars": 6000
+    },
     "1-Personal": {
       "enabled": false,
       "prompt": "",

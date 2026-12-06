@@ -302,6 +302,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--text-only", action="store_true", help="interactions without headers")
     ap.add_argument("--no-timestamps", action="store_true", help="hide timestamps in interaction headers")
     ap.add_argument("--copy", action="store_true", help="also copy the output to the clipboard")
+    ap.add_argument("--max-chars", type=int, metavar="N",
+                    help="soft cap on the interaction block: drop the oldest exchanges, then truncate the head")
     ap.add_argument("--config", help="config file (default: config.json beside this script)")
     ap.add_argument("--print-config", action="store_true", help="show the effective config and exit")
     args = ap.parse_args(argv)
@@ -367,12 +369,23 @@ def main(argv: list[str] | None = None) -> int:
     interactions = read_interactions(session) if count > 0 else []
     picks = interactions[-count:] if count > 0 else []
     first_index = len(interactions) - len(picks) + 1 if picks else 0
-    body = ""
-    if picks:
+
+    def render(current: list[dict]) -> str:
+        if not current:
+            return ""
         if args.text_only or cfg.get("header_style") == "plain":
-            body = render_text(picks)
-        else:
-            body = render_markdown(picks, len(interactions), timestamps, first_index)
+            return render_text(current)
+        start = len(interactions) - len(current) + 1
+        return render_markdown(current, len(interactions), timestamps, start)
+
+    body = render(picks)
+    if args.max_chars and args.max_chars > 0 and body:
+        while len(picks) > 1 and len(body) > args.max_chars:
+            picks = picks[1:]
+            body = render(picks)
+        if len(body) > args.max_chars:
+            body = "…[truncated]\n" + body[-args.max_chars:]
+        first_index = len(interactions) - len(picks) + 1 if picks else 0
 
     if args.json:
         payload = {

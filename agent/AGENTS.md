@@ -130,6 +130,9 @@ While it is on, the classifier itself refuses mode requests, so no extension loa
 - A failed CLI arrives as a failure carrying its `[FAIL]` text. Never say the mode changed
   unless the CLI exited 0 and the read-back agreed.
 - `normal`/`advanced` (`inputPhrase`) is a different feature, per turn; modes are not it.
+- `promptBuild.recall` is not a sixth mode: when on, the previous session's last N exchanges arrive
+  as `sections.prompt_build_recall` in the system prompt, so "what did we work on last session"
+  is answered from context without reading a session file. Runbook: `agent/docs/runbooks/prompt-build-recall.md`.
 - `pi-config get modeSwitch` · `pi-config set modeSwitch.enabled off` · runbook
   `docs/runbooks/mode-switch.md`.
 

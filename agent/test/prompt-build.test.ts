@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { readPromptBuild } from "../src/global-config.ts";
-import { promptBuildFromSection, promptBuildOptions, type PromptBuildOption } from "../src/prompt-build.ts";
+import { promptBuildFromSection, promptBuildOptions, promptRecallFromSection, type PromptBuildOption } from "../src/prompt-build.ts";
 
 async function withGroupedRoot<T>(run: (env: NodeJS.ProcessEnv, configFile: string) => Promise<T>): Promise<T> {
   const root = await mkdtemp(path.join(tmpdir(), "cos-orchestrator-agent-"));
@@ -89,5 +89,50 @@ describe("promptBuild section", () => {
       assert.equal(read?.conflict, null);
       assert.equal(read?.section, `2-Development\nhello\n${JSON.stringify({ a: 1 }, null, 2)}`);
     });
+  });
+});
+
+describe("promptBuild recall slice", () => {
+  it("is off unless enabled is boolean true", () => {
+    assert.equal(promptRecallFromSection({ recall: { enabled: false, interactions: 3 } }), null);
+    assert.equal(promptRecallFromSection({ recall: { enabled: "true", interactions: 3 } }), null);
+    assert.equal(promptRecallFromSection({}), null);
+    assert.equal(promptRecallFromSection({ recall: [] }), null);
+  });
+
+  it("defaults to 3 exchanges and no cap", () => {
+    assert.deepEqual(promptRecallFromSection({ recall: { enabled: true } }), { interactions: 3, maxChars: 0 });
+  });
+
+  it("takes interactions and maxChars from the file, and refuses a zero count", () => {
+    assert.deepEqual(
+      promptRecallFromSection({ recall: { enabled: true, interactions: 5, maxChars: 1200 } }),
+      { interactions: 5, maxChars: 1200 },
+    );
+    assert.equal(promptRecallFromSection({ recall: { enabled: true, interactions: 0 } }), null);
+    assert.equal(promptRecallFromSection({ recall: { enabled: true, interactions: -2 } }), null);
+  });
+
+  it("does not fight the one-mode rule", () => {
+    const result = promptBuildFromSection({
+      enabled: true,
+      recall: { enabled: true, interactions: 2 },
+      "2-Development": entry(true, "stay brief"),
+      "3-Work": entry(false),
+    });
+    assert.equal(result.conflict, null);
+    assert.deepEqual(result.recall, { interactions: 2, maxChars: 0 });
+    assert.match(result.section ?? "", /^2-Development\nstay brief/);
+  });
+
+  it("still reports recall while the modes conflict", () => {
+    const result = promptBuildFromSection({
+      enabled: true,
+      recall: { enabled: true, interactions: 4 },
+      "1-Personal": entry(true, "mine"),
+      "3-Work": entry(true, "work"),
+    });
+    assert.match(result.conflict ?? "", /both enabled/);
+    assert.deepEqual(result.recall, { interactions: 4, maxChars: 0 });
   });
 });

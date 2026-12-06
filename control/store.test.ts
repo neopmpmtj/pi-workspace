@@ -135,6 +135,26 @@ describe("project dashboard store", () => {
     }
   });
 
+  it("keeps the promptBuild recall slice when the dashboard saves the modes", async () => {
+    const root = await fixture();
+    try {
+      const file = path.join(root, "prompt-build-config.json");
+      const saved = JSON.parse(await readFile(file, "utf8")) as { promptBuild: Record<string, unknown> };
+      saved.promptBuild.recall = { enabled: true, interactions: 4, maxChars: 2500 };
+      await writeFile(file, `${JSON.stringify(saved, null, 2)}\n`);
+      const plane = await readControlPlane(root);
+      assert.equal(plane.promptBuild?.options.length, promptBuildOptions.length);
+      await writePromptBuild({ enabled: true, options: plane.promptBuild!.options }, root);
+      assert.deepEqual(JSON.parse(await readFile(file, "utf8")).promptBuild.recall, {
+        enabled: true,
+        interactions: 4,
+        maxChars: 2500,
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("writes an extension as unload without dropping other settings", async () => {
     const root = await fixture();
     try {
