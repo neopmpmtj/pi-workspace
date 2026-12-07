@@ -182,6 +182,19 @@ ahead, else tomorrow — or tomorrow 06:00 when no time was stated. "I bought th
 - Commands: `/reminders [--all]`, `/reminder-done <id>`, `/reminder-undo`, `/calendar-undo`,
   `/jev-wrong <label>` (files the last message into the classifier's test set).
 
+## Day snippets: the journal
+
+Pedro sends one-line updates through his day — "arrived at work", "lunch", "leaving",
+"started the truck". They are **journal entries, not plans and not reminders**: file them through
+plan-manager, which owns the journal beside the plans.
+
+- Shift boundary → `cd ~/.pi/agent-plan-manager/plan-manager && PI_PLAN_ACTOR=cos pi-plan-manager -p "/journal in \"<his words>\""` (or `out`). "Arrived at work" opens the shift and is the start time he asked to be registered; "leaving" closes it and prints the length. Never invent a start time from memory.
+- Any other snippet → `/journal add "<his words>"`, keeping his wording.
+- A question about the day → `/journal today` (or `open`); both are deterministic and token-free.
+- A snippet is never turned into a plan step unless he says so, and never into a `reminders.jsonl` row.
+- If `in` refuses because a shift is already open, report that instead of adding a second one; if a boundary is ambiguous ("I'm at work" when the journal already shows an open shift an hour ago), ask one short line before writing.
+- Runbook: `agent/docs/runbooks/plan-manager-journal.md`.
+
 ## Scripts and runbooks
 
 - Whenever you produce a script or a step-by-step procedure, write it to a file as well as

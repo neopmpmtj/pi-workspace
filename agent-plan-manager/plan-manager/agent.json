@@ -2,13 +2,17 @@
   "name": "plan-manager",
   "launcher": "pi-plan-manager",
   "defaultPrompt": "/plan",
-  "call": "/plan <sub> [args]  (new \u00b7 list \u00b7 show \u00b7 append \u00b7 done \u00b7 doing \u00b7 todo \u00b7 note \u00b7 pause \u00b7 resume \u00b7 close)",
-  "purpose": "Owns the plans: one folder per plan with its goal, completed and pending steps, notes and history. Starts, carries on, appends to, pauses and closes a plan on request; plain language maps onto deterministic verbs.",
+  "call": "/plan <sub> [args]  (new · list · show · append · done · doing · todo · note · pause · resume · close)  ·  /journal <sub> [args]  (add · in · out · open · today · list)",
+  "purpose": "Owns the plans — one folder per plan with its goal, completed and pending steps, notes and history — and the day journal: timestamped snippets plus the shift clock (arrived at work, leaving). Starts, carries on, appends to, pauses and closes a plan on request; plain language maps onto deterministic verbs. A day snippet is journaled, never turned into a plan.",
   "contract": "~/.pi/agent-plan-manager/plan-manager/docs/CALLING.md",
   "commands": [
     {
       "name": "/plan",
-      "description": "Plans, deterministic and token-free: /plan new <title> [--goal \"...\"] \u00b7 list [--all] \u00b7 show <id> \u00b7 append <id> <step> \u00b7 done|doing|todo <id> <n> \u00b7 note <id> <text> \u00b7 pause <id> [why] \u00b7 resume <id> [note] \u00b7 close <id> [summary]"
+      "description": "Plans, deterministic and token-free: /plan new <title> [--goal \"...\"] · list [--all] · show <id> · append <id> <step> · done|doing|todo <id> <n> · note <id> <text> · pause <id> [why] · resume <id> [note] · close <id> [summary]"
+    },
+    {
+      "name": "/journal",
+      "description": "Work journal, deterministic and token-free: /journal add <text> · in [note] · out [note] · open · today · list [--all] [--since YYYY-MM-DD]"
     },
     {
       "name": "/ask",
@@ -16,7 +20,7 @@
     },
     {
       "name": "/usage",
-      "description": "Tokens and cost: /usage \u00b7 /usage --all \u00b7 /usage --session \u00b7 /usage <runId>"
+      "description": "Tokens and cost: /usage · /usage --all · /usage --session · /usage <runId>"
     }
   ],
   "tools": [

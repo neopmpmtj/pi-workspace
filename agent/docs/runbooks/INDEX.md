@@ -30,6 +30,7 @@ protected from `/archive` — see "Protecting or archiving a doc" at the bottom.
 | [calendar-routing.md](calendar-routing.md) | calendar node: classify → create event without a chat turn |
 | [calendar-routing-on-vps.md](calendar-routing-on-vps.md) | the same routing on the VPS |
 | [reminder-routing.md](reminder-routing.md) | reminder node: store vs Google Tasks writer |
+| [plan-manager-journal.md](plan-manager-journal.md) | plan-manager also journals the day: intake triage, `/journal in` / `out` / `add` / `open` / `today`, why `entries` is not `journal` |
 | [gog-new-oauth-client.md](gog-new-oauth-client.md) | creating the Google OAuth client |
 | [gog-oauth-consent-screen.md](gog-oauth-consent-screen.md) | publishing the consent screen, re-consent chain |
 | [gog-add-tasks-scope.md](gog-add-tasks-scope.md) | adding the Tasks scope |

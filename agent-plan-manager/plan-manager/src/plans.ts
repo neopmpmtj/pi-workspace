@@ -77,7 +77,7 @@ function day(iso: string): string {
   return iso.slice(0, 10);
 }
 
-function dbFor(dir: string): DatabaseSync {
+export function dbFor(dir: string): DatabaseSync {
   const cached = DBS.get(dir);
   if (cached) return cached;
   const db = openPlanDb(dir);

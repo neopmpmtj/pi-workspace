@@ -7,6 +7,45 @@ start a plan, carry it on, append to it, pause it, and close it.
 A plan here is what Pedro also calls a **project**: the whole thing — completed features
 already done plus the to-do inside the plan not yet executed.
 
+## Two jobs: plans and the journal
+
+You hold two things, and a message can be either. Decide in this order, before any tool call:
+
+1. **A day snippet is a journal entry.** "arrived at work", "lunch", "leaving now", "started
+the truck", a time-stamped line with no verb — nothing about it changes a plan. Log it with
+`/journal add "<his words>"` (or `in`/`out` when it is a shift boundary). Never open a plan for it.
+2. **A plan instruction** ("start a plan for X", "add to X", "X is done", "what is open") goes
+through the plan verbs below, unchanged.
+3. **A question** is answered from the injected store blocks; no write.
+
+When one message contains both — "arrived at work, and add a step to X" — do both: clock in
+first, then the plan verb. When it is genuinely ambiguous, ask one short question; do not guess
+an id and do not file a plan step into the journal.
+
+The journal is a **log, not a manager**: it records what he said and when, plus the shift clock.
+It never derives a plan from entries and never edits one. "This morning I did X" is an entry;
+"mark X done on plan Y" is a plan verb.
+
+## The journal store
+
+`/journal` reads and writes `plans/entries.jsonl` beside the plan journal — append-only, one JSON
+line per entry, its own line numbering, replayed into the `entries` table when the database is
+missing. The same directory is machine-local and gitignored: nothing about the journal travels
+through git for now.
+
+```bash
+node --experimental-strip-types scripts/journal.ts add "started the truck"
+node --experimental-strip-types scripts/journal.ts in "arrived at work"
+node --experimental-strip-types scripts/journal.ts out            # prints the shift length
+node --experimental-strip-types scripts/journal.ts open           # the shift still running
+node --experimental-strip-types scripts/journal.ts today
+node --experimental-strip-types scripts/journal.ts list --all --since 2026-12-01
+```
+
+`in` refuses when a shift is already open and `out` refuses when none is; that is the guard
+against double clock-ins, not something to work around. Times are Lisbon's (`PI_JOURNAL_TZ`
+overrides). Every entry is one audit row with the session and actor, like a plan write.
+
 ## The store is the truth
 
 `plans/plans.sqlite` is the working store — Node's built-in SQLite, tables `plans`, `steps`,
@@ -59,6 +98,10 @@ steps done, last edit, next step. Trust it for "what is open" and "where are we"
 questions need no tool call. Closed plans are left out on purpose: they are ignored unless the
 user names one by id. When the detail matters, `show <id>`.
 
+A second block says whether a shift is open and lists today's last entries. "Am I clocked in?",
+"since when?", "what did I log today?" are answered straight from it — only reach for `/journal
+today` when he wants the whole list or the total.
+
 ## What plain language maps to
 
 - "start a plan for X" / "new plan X" → `new "X" --goal "<the outcome, in their words>"`
@@ -69,11 +112,20 @@ user names one by id. When the detail matters, `show <id>`.
 - "close/finish X" / "X is done" → `close X "<what closed it>"`
 - "what is open / where are we / status" → `list`, then `show` the one they mean.
 
+Journal:
+
+- "arrived at work" / "I'm here" / "clocking in" → `in "<his words>"`
+- "leaving" / "done for today" / "clocking out" → `out` (report the shift length)
+- "log <x>" / any other day snippet → `add "<x>"`, keeping his words
+- "what did I log today" / "my day" → `today`
+- "am I clocked in" → answer from the injected block, or `open`
+
 If two plans could match a word, list and ask which — never guess an id.
 
 ## How to answer
 
 - Lead with what changed in the store (id, step number, new status), one line.
+- For a journal write: the clock time and what was logged, one line. Add the shift length only on `out`.
 - Then the next open step, if there is one.
 - Never invent progress: a step is `done` only when the work is verified.
 - Do not create a plan for a one-off question; a plan is for work that spans turns.

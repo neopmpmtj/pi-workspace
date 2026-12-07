@@ -7,10 +7,15 @@ import { writeSync } from "node:fs";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { PlanError, replayJournal, storeBlock } from "../../src/plans.ts";
 import { PLAN_HELP, runPlanCommand } from "../../src/plan-commands.ts";
+import { JOURNAL_HELP, runJournalCommand } from "../../src/journal-commands.ts";
+import { JournalError, journalBlock } from "../../src/journal.ts";
 import { recordCommandIfUnsaved } from "../../src/session-command.ts";
 
 const DESCRIPTION =
   "Plans: /plan new <title> · list [--all] · show <id> · append <id> <step> · done|doing|todo <id> <n> · note <id> <text> · pause <id> [why] · resume <id> · close <id> [summary] · stats [<id>] [--all]";
+
+const JOURNAL_DESCRIPTION =
+  "Work journal: /journal add <text> · in [note] · out [note] · open · today · list [--all] [--since YYYY-MM-DD]";
 
 export default function registerPlan(pi: ExtensionAPI): void {
   pi.on("session_start", async () => {
@@ -33,6 +38,13 @@ export default function registerPlan(pi: ExtensionAPI): void {
       // A broken store must not block the turn; the model can still run /plan.
       process.stderr.write(`plan store: ${(error as Error).message}\n`);
     }
+    try {
+      const journal = journalBlock();
+      if (journal === null) delete event.systemPromptOptions.sections.journal_store;
+      else event.systemPromptOptions.sections.journal_store = journal;
+    } catch (error) {
+      process.stderr.write(`journal store: ${(error as Error).message}\n`);
+    }
   });
 
   pi.registerCommand("plan", {
@@ -47,6 +59,21 @@ export default function registerPlan(pi: ExtensionAPI): void {
         if (error instanceof PlanError) text += `\n\n${PLAN_HELP}`;
       }
       showText(pi, ctx, "plan-manager-plan", text, command);
+    },
+  });
+
+  pi.registerCommand("journal", {
+    description: JOURNAL_DESCRIPTION,
+    handler: async (args: string, ctx: ExtensionCommandContext) => {
+      const command = args.trim() === "" ? "/journal" : `/journal ${args.trim()}`;
+      let text: string;
+      try {
+        text = runJournalCommand(args.trim() === "" ? [] : splitArgs(args.trim()));
+      } catch (error) {
+        text = error instanceof JournalError ? error.message : `journal failed: ${(error as Error).message}`;
+        if (error instanceof JournalError) text += `\n\n${JOURNAL_HELP}`;
+      }
+      showText(pi, ctx, "plan-manager-journal", text, command);
     },
   });
 }

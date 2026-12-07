@@ -57,10 +57,22 @@ CREATE TABLE IF NOT EXISTS journal (
   detail      TEXT NOT NULL DEFAULT ''
 );
 
+-- The work journal: timestamped snippets and the shift boundaries (in/out).
+-- Independent of a plan; line_no mirrors entries.jsonl so it rebuilds the same way.
+CREATE TABLE IF NOT EXISTS entries (
+  line_no     INTEGER PRIMARY KEY,
+  at          TEXT NOT NULL,
+  kind        TEXT NOT NULL CHECK (kind IN ('in', 'out', 'note')),
+  text        TEXT NOT NULL DEFAULT '',
+  session_id  TEXT NOT NULL,
+  actor       TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS steps_by_plan ON steps(plan_id, ordinal);
 CREATE INDEX IF NOT EXISTS interactions_by_plan ON interactions(plan_id, at);
 CREATE INDEX IF NOT EXISTS interactions_by_session ON interactions(session_id, at);
 CREATE INDEX IF NOT EXISTS notes_by_plan ON notes(plan_id, at);
+CREATE INDEX IF NOT EXISTS entries_by_at ON entries(at);
 `;
 
 export function planDbPath(dir: string): string {
