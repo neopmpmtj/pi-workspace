@@ -1,28 +1,30 @@
 /**
  * tui-session-mirror.ts — keep the session JSONL copy up to date after each
- * final printed answer.
+ * final printed answer, without ever delaying the answer.
  *
  * Station: turn_end (completed, no tool results) — the same moment
  * speech-reply speaks. The standalone script does the copy:
  *
  *     agent/scripts/tui-session-mirror/tui_session_mirror.py --live --json --drive
  *
- * Why: Pedro reads long TUI sessions from the mirror and from Drive. Waiting
- * for a hand-run leaves the copy behind. The script stays standalone; this
- * file only calls it. Drive retries (three per run) live in the script. A
- * missing gog account fails quietly and tries again on the next final answer.
+ * Speed is the constraint: the handler spawns a detached child and returns
+ * immediately, so the turn is never blocked by I/O, gog, or Drive retries
+ * (three per run, in the script). One run in flight at a time; a turn that
+ * ends while a copy is running sets a dirty flag and triggers exactly one
+ * more run when that copy exits — never a queue of runs.
  *
  * Off inside subagents. Failures stay out of the TUI: one line in
- * agent/logs/tui-session-mirror.log.
+ * agent/logs/tui-session-mirror.log, written by the parent only for spawn
+ * problems and for the finish line of each run.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 const SCRIPT = join(homedir(), ".pi", "agent", "scripts", "tui-session-mirror", "tui_session_mirror.py");
 const LOG_FILE = join(homedir(), ".pi", "agent", "logs", "tui-session-mirror.log");
-const TIMEOUT_MS = 60_000;
 
 function isSubagent(): boolean {
 	return Object.keys(process.env).some((k) => k.startsWith("PI_SUBAGENT_"));
@@ -43,7 +45,43 @@ function sessionCwd(ctx: unknown): string | undefined {
 }
 
 export default function (pi: ExtensionAPI) {
-	let queue: Promise<unknown> = Promise.resolve();
+	let running = false;
+	let dirty = false;
+	let latestCwd: string | undefined;
+
+	function launch(cwd: string | undefined, reason: string): void {
+		const started = Date.now();
+		const args = ["--live", "--json", "--drive"];
+		if (cwd) args.push("--cwd", cwd);
+
+		const child = spawn("python3", [SCRIPT, ...args], {
+			detached: true,
+			stdio: "ignore",
+			env: process.env,
+		});
+
+		// Detached + unref: the agent can print the next prompt while this runs.
+		child.unref();
+
+		child.on("error", (error: unknown) => {
+			running = false;
+			const detail = error instanceof Error ? error.message : String(error);
+			log(`[FAIL] spawn ${detail}`);
+			if (dirty) {
+				dirty = false;
+				launch(latestCwd, "retry");
+			}
+		});
+
+		child.on("exit", (code, signal) => {
+			running = false;
+			log(`[spawn] ${reason} pid=${child.pid} spawn=${Date.now() - started}ms exit=${code ?? signal}`);
+			if (dirty) {
+				dirty = false;
+				launch(latestCwd, "dirty");
+			}
+		});
+	}
 
 	pi.on("turn_end", (event, ctx) => {
 		if (isSubagent()) return;
@@ -52,20 +90,13 @@ export default function (pi: ExtensionAPI) {
 		if (event.toolResults.length > 0) return;
 
 		const cwd = sessionCwd(ctx);
-		const args = ["--live", "--json", "--drive"];
-		if (cwd) args.push("--cwd", cwd);
+		latestCwd = cwd;
 
-		queue = queue.then(async () => {
-			const result = await pi.exec("python3", [SCRIPT, ...args], { timeout: TIMEOUT_MS }).catch((error: unknown) => {
-				const detail = error instanceof Error ? error.message : String(error);
-				log(`[FAIL] exec ${detail}`);
-				return undefined;
-			});
-			if (!result) return;
-			if (result.code !== 0) {
-				const detail = (result.stderr || result.stdout || "").trim().split("\n").pop() || `exit ${result.code}`;
-				log(`[FAIL] ${detail}`);
-			}
-		});
+		if (running) {
+			dirty = true;
+			return;
+		}
+		running = true;
+		launch(cwd, "turn_end");
 	});
 }
