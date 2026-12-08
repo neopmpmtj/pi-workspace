@@ -1,0 +1,30 @@
+{
+  "promptBuild": {
+    "enabled": true,
+    "1-Personal": {
+      "enabled": false,
+      "prompt": "",
+      "config": {}
+    },
+    "2-Development": {
+      "enabled": true,
+      "prompt": "We are working in Development mode, so respond with brief explanations until or unless we ask for a more detailed explanation",
+      "config": {}
+    },
+    "3-Work": {
+      "enabled": false,
+      "prompt": "",
+      "config": {}
+    },
+    "4-Automatic": {
+      "enabled": false,
+      "prompt": "",
+      "config": {}
+    },
+    "5-Research": {
+      "enabled": false,
+      "prompt": "",
+      "config": {}
+    }
+  }
+}
