@@ -18,6 +18,14 @@ The default local directory is `~/.pi/agent/agent-sessions-mirror`, resolved fro
 
 Local is on unless `--no-local` or `TUI_SESSION_MIRROR_LOCAL=0`. Drive is off unless `--drive` or `TUI_SESSION_MIRROR_DRIVE=1`. Both off exits `[FAIL]`. `--drive-folder` sets the Drive folder under My Drive root (default `agent-sessions-mirror`). `TUI_SESSION_MIRROR_DRIVE_FOLDER` and `tuiSessionMirrorDrive.folderName` set the same value. A leading `root/` is the Drive root.
 
+Per host (2026-12-08): both machines share the agent home `/home/pmpmt/.pi/agent`, so sessions and
+mirrors land under the same folder names. Each launcher therefore exports
+`TUI_SESSION_MIRROR_DRIVE_FOLDER` — `root/agent-sessions-mirror/laptop` in `~/.local/bin/pi`,
+`root/agent-sessions-mirror/vps` in `~/.local/bin/pi-cos-orchestrator-agent` — so Drive keeps the
+two hosts apart. Launchers live outside the repo, so this does not create per-host drift in git.
+Sessions mirrored before that date keep their stored Drive file id and stay where they are; only
+new sessions go to the host subfolder. Local copies are unchanged (`~/.pi/agent/agent-sessions-mirror`).
+
 ```bash
 python3 ~/.pi/agent/scripts/tui-session-mirror/tui_session_mirror.py --live --json
 python3 ~/.pi/agent/scripts/tui-session-mirror/tui_session_mirror.py --session-id <uuid> --json
