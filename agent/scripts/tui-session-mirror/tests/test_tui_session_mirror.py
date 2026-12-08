@@ -72,6 +72,21 @@ class FakeGog:
         return {"id": f"id-{self.n}"}
 
 
+class FailingThenGog:
+    def __init__(self, fail_calls: int):
+        self.fail_calls = fail_calls
+        self.calls: list[list[str]] = []
+        self.n = 0
+
+    def __call__(self, argv: list[str]) -> dict:
+        self.calls.append(list(argv))
+        if self.fail_calls > 0:
+            self.fail_calls -= 1
+            raise SystemExit("[FAIL] gog: boom")
+        self.n += 1
+        return {"id": f"id-{self.n}"}
+
+
 class OutDirTests(unittest.TestCase):
     def test_tracked_config_has_no_home_path(self):
         raw = json.loads((Path(mirror.__file__).resolve().parent / "config.json").read_text(encoding="utf-8"))
@@ -320,6 +335,29 @@ class MirrorSessionTests(unittest.TestCase):
         mkdir_names = [call[call.index("--") + 1] for call in gog.calls if call[:2] == ["drive", "mkdir"]]
         self.assertEqual(mkdir_names[:2], ["backups", "tui"])
         self.assertIn("--parent", gog.calls[1])
+
+    def test_drive_succeeds_after_two_gog_failures(self):
+        gog = FailingThenGog(2)
+        result = mirror.mirror_session(
+            SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
+            drive=True, gog_run=gog,
+        )
+        self.assertEqual(len(gog.calls), 5)
+        self.assertEqual(result["driveFileId"], "id-3")
+
+    def test_drive_gives_up_after_three_gog_failures(self):
+        gog = FailingThenGog(3)
+        with self.assertRaises(SystemExit) as ctx:
+            mirror.mirror_session(
+                SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
+                drive=True, gog_run=gog,
+            )
+        self.assertIn("[FAIL]", str(ctx.exception))
+        self.assertEqual(len(gog.calls), 3)
+        state_path = self.out / ".state.json"
+        if state_path.is_file():
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertNotIn("driveFileId", state.get(f"session:{SID_A}", {}))
 
 
 class DriveFolderTests(unittest.TestCase):

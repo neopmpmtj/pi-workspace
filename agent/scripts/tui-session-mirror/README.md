@@ -2,6 +2,8 @@
 
 Copies one running pi session to an identical JSONL file, then appends only new bytes on later runs. An optional second sink uploads that same JSONL through `gog`. The token is already on this host (`GOG_ACCOUNT`).
 
+The CLI is on demand. COS also runs it after each final printed answer via `agent/extensions/tui-session-mirror.ts` (`turn_end`, no tools, `--live --json --drive`). Drive failures retry three times in the script, then wait for the next final answer. They stay off the TUI (`agent/logs/tui-session-mirror.log`).
+
 The copy keeps the session's own folder and filename. A file at
 
 `agent/sessions/--home-pmpmt-.pi-agent--/<timestamp>_<uuid>.jsonl`
@@ -24,7 +26,7 @@ python3 ~/.pi/agent/scripts/tui-session-mirror/tui_session_mirror.py --no-local 
 python3 ~/.pi/agent/scripts/tui-session-mirror/tui_session_mirror.py --list
 ```
 
-No flags means `--live`: the newest session whose header `cwd` matches `--cwd` (default `$PWD`). An unknown id exits with `[FAIL]`. Missing `GOG_ACCOUNT`, or a non-zero `gog` exit, is `[FAIL]`. The script never prompts and never starts a login.
+No flags means `--live`: the newest session whose header `cwd` matches `--cwd` (default `$PWD`). An unknown id exits with `[FAIL]`. Missing `GOG_ACCOUNT`, or a non-zero `gog` exit after three tries, is `[FAIL]`. The script never prompts and never starts a login.
 
 `.state.json` in `out_dir` stores the byte offset and, when Drive ran, the folder and file ids. A second run with nothing new leaves the mirror file unchanged and does not call `gog`. Later Drive writes use `--replace` so the file id stays the same. The bytes are the session file, including the system prompt, thinking, tool results, and hidden custom messages.
 

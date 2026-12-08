@@ -46,7 +46,8 @@
     "+extensions/input-phrase/index.ts",
     "+extensions/prompt-build/index.ts",
     "+extensions/secret-scrubber.ts",
-    "+extensions/wakeword.ts"
+    "+extensions/wakeword.ts",
+    "+extensions/tui-session-mirror.ts"
   ],
   "enabledModels": [
     "deepseek-flash",
