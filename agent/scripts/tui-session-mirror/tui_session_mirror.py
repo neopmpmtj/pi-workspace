@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -300,27 +301,109 @@ def _mkdir_argv(name: str, parent: str | None = None) -> list[str]:
     return argv
 
 
+DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
+DRIVE_ROOT = "root"
+
+
+def _query_escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("'", "\\'")
+
+
+def drive_items(payload: object) -> list[dict]:
+    """Whatever gog returned, the Drive records inside it."""
+    if isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
+    if isinstance(payload, dict):
+        for key in ("files", "items", "result", "data", "file"):
+            value = payload.get(key)
+            if isinstance(value, (list, dict)):
+                found = drive_items(value)
+                if found:
+                    return found
+    return []
+
+
+def drive_find(gog_run: GogRun, parent_id: str | None, name: str, *, folder: bool) -> str | None:
+    """Id of a live child with this name, or None. Trashed items never match.
+
+    A live search, not a cached id: after the user deletes the folder in Drive, the old id
+    still resolves through `drive get` (the trash flag is not exposed), so only a search tells
+    the truth. It is also what lets a deleted tree rebuild itself on the next run.
+    """
+    parent = parent_id or DRIVE_ROOT
+    query = f"'{_query_escape(parent)}' in parents and name = '{_query_escape(name)}'"
+    if folder:
+        query += f" and mimeType = '{DRIVE_FOLDER_MIME}'"
+    for item in drive_items(gog_run(["drive", "search", query])):
+        if not folder and item.get("mimeType") == DRIVE_FOLDER_MIME:
+            continue
+        file_id = item.get("id") or item.get("fileId")
+        if isinstance(file_id, str) and file_id.strip():
+            return file_id.strip()
+    return None
+
+
+DRIVE_VERIFY_ENV = "TUI_SESSION_MIRROR_DRIVE_VERIFY_S"
+DRIVE_CACHE_TTL_S = 1800.0
+
+
+def drive_cache_ttl() -> float:
+    """How long a verified folder/file id is trusted without asking Drive (default 30 min)."""
+    raw = os.environ.get(DRIVE_VERIFY_ENV, "").strip()
+    if not raw:
+        return DRIVE_CACHE_TTL_S
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return DRIVE_CACHE_TTL_S
+
+
+def _cache_fresh(stamp: object) -> bool:
+    try:
+        return (time.time() - float(stamp)) < drive_cache_ttl()
+    except (TypeError, ValueError):
+        return False
+
+
+def invalidate_drive_state(out_dir: Path) -> None:
+    """Forget every cached Drive id, so the next attempt rebuilds the tree from the root."""
+    state = load_state(out_dir)
+    state.pop(DRIVE_STATE_KEY, None)
+    for key, entry in state.items():
+        if key.startswith("_") or not isinstance(entry, dict):
+            continue
+        for field in ("driveFileId", "driveFolderId", "driveVerifiedAt"):
+            entry.pop(field, None)
+    save_state(out_dir, state)
+
+
 def ensure_drive_folders(relative: Path, *, out_dir: Path, folder_parts: tuple[str, ...],
-                         gog_run: GogRun) -> str:
+                         gog_run: GogRun, use_cache: bool = True) -> str:
+    """The leaf folder id. Cached ids are trusted until the TTL expires or a call fails."""
+    relative = checked_relative(relative)
+    parts = (*folder_parts, relative.parts[0])
+    leaf_key = "/".join(parts)
     state = load_state(out_dir)
     drive = state.get(DRIVE_STATE_KEY) if isinstance(state.get(DRIVE_STATE_KEY), dict) else {}
     folders = drive.get("folders") if isinstance(drive.get("folders"), dict) else {}
+    if use_cache and _cache_fresh(drive.get("verified_at")) and isinstance(folders.get(leaf_key), str):
+        return str(folders[leaf_key])
+
+    rebuilt: dict[str, str] = {}
     parent_id = None
-    walked: list[str] = []
-    for part in (*folder_parts, relative.parts[0]):
-        walked.append(part)
-        key = "/".join(walked)
-        folder_id = folders.get(key)
-        if not isinstance(folder_id, str) or not folder_id.strip():
-            folder_id = gog_id(gog_run(_mkdir_argv(part, parent_id)))
-            folders[key] = folder_id
-            drive["folders"] = folders
-            drive["path"] = "/".join(folder_parts)
-            state[DRIVE_STATE_KEY] = drive
-            save_state(out_dir, state)
-        parent_id = folder_id
+    for part in parts:
+        parent_id = (drive_find(gog_run, parent_id, part, folder=True)
+                     or gog_id(gog_run(_mkdir_argv(part, parent_id))))
+        rebuilt["/".join(parts[: len(rebuilt) + 1])] = parent_id
     if not isinstance(parent_id, str) or not parent_id.strip():
         raise SystemExit("[FAIL] drive folder id missing")
+    state = load_state(out_dir)
+    drive = state.get(DRIVE_STATE_KEY) if isinstance(state.get(DRIVE_STATE_KEY), dict) else {}
+    drive["folders"] = rebuilt
+    drive["path"] = "/".join(folder_parts)
+    drive["verified_at"] = time.time()
+    state[DRIVE_STATE_KEY] = drive
+    save_state(out_dir, state)
     return parent_id
 
 
@@ -337,25 +420,62 @@ def with_drive_retries(fn):
     raise last or SystemExit("[FAIL] drive retries exhausted")
 
 
-def upload_drive(source_id: str, source_path: Path, *, out_dir: Path, relative: Path,
-                 folder_parts: tuple[str, ...], gog_run: GogRun) -> dict:
-    relative = checked_relative(relative)
-    folder_id = ensure_drive_folders(relative, out_dir=out_dir, folder_parts=folder_parts, gog_run=gog_run)
+def _upload_once(source_id: str, source_path: Path, *, out_dir: Path, relative: Path,
+                 folder_parts: tuple[str, ...], gog_run: GogRun, force: bool,
+                 use_cache: bool) -> dict:
     state = load_state(out_dir)
-    entry = state.get(source_id) if isinstance(state.get(source_id), dict) else {}
-    file_id = entry.get("driveFileId")
+    entry = dict(state.get(source_id) or {}) if isinstance(state.get(source_id), dict) else {}
+    stored_id = entry.get("driveFileId")
+    stored = stored_id.strip() if isinstance(stored_id, str) else ""
+    folder_id = ensure_drive_folders(relative, out_dir=out_dir, folder_parts=folder_parts,
+                                     gog_run=gog_run, use_cache=use_cache)
     name = relative.name
-    if isinstance(file_id, str) and file_id.strip():
-        gog_run(["drive", "upload", str(source_path), "--replace", file_id, "--name", name])
+
+    if force and stored:
+        # One request on the happy path; a dead id raises and the caller rebuilds.
+        gog_run(["drive", "upload", str(source_path), "--replace", stored, "--name", name])
+        file_id = stored
+    elif not force and stored and _cache_fresh(entry.get("driveVerifiedAt")):
+        # Nothing new and the id was confirmed recently: no request at all.
+        file_id = stored
     else:
-        payload = gog_run(["drive", "upload", str(source_path), "--parent", folder_id, "--name", name])
-        file_id = gog_id(payload)
-        entry = dict(entry)
-        entry["driveFileId"] = file_id
-        entry["driveFolderId"] = folder_id
-        state[source_id] = entry
-        save_state(out_dir, state)
+        existing = drive_find(gog_run, folder_id, name, folder=False)
+        if existing and force:
+            gog_run(["drive", "upload", str(source_path), "--replace", existing, "--name", name])
+            file_id = existing
+        elif existing:
+            file_id = existing
+        else:
+            payload = gog_run(["drive", "upload", str(source_path), "--parent", folder_id, "--name", name])
+            file_id = gog_id(payload)
+
+    state = load_state(out_dir)
+    entry = dict(state.get(source_id) or {}) if isinstance(state.get(source_id), dict) else {}
+    entry["driveFileId"] = file_id
+    entry["driveFolderId"] = folder_id
+    entry["driveVerifiedAt"] = time.time()
+    state[source_id] = entry
+    save_state(out_dir, state)
     return {"driveFileId": file_id, "driveFolderId": folder_id}
+
+
+def upload_drive(source_id: str, source_path: Path, *, out_dir: Path, relative: Path,
+                 folder_parts: tuple[str, ...], gog_run: GogRun, force: bool = True) -> dict:
+    """Make the Drive copy match the local one. force=False only locates it.
+
+    Cached ids are used first (cheap). Anything that fails drops the cache and retries once
+    from the Drive root, which is what recreates a file or folder the user deleted.
+    """
+    relative = checked_relative(relative)
+    try:
+        return _upload_once(source_id, source_path, out_dir=out_dir, relative=relative,
+                            folder_parts=folder_parts, gog_run=gog_run, force=force,
+                            use_cache=True)
+    except SystemExit:
+        invalidate_drive_state(out_dir)
+        return _upload_once(source_id, source_path, out_dir=out_dir, relative=relative,
+                            folder_parts=folder_parts, gog_run=gog_run, force=True,
+                            use_cache=False)
 
 
 def mirror_append(source_id: str, source_path: Path, *, out_dir: Path, relative: Path,
@@ -508,19 +628,18 @@ def mirror_session(session_id: str | None = None, *, out_dir: Path | None = None
         entry = state.get(source_key) if isinstance(state.get(source_key), dict) else {}
         stored_id = entry.get("driveFileId")
         has_file = isinstance(stored_id, str) and bool(stored_id.strip())
-        if result["appended"] or result["rebuilt"] or not has_file:
-            drive_ids = with_drive_retries(lambda: upload_drive(
-                source_key,
-                source,
-                out_dir=out_dir,
-                relative=relative,
-                folder_parts=folder_parts,
-                gog_run=runner,
-            ))
-            drive_file_id = drive_ids["driveFileId"]
-            _persist_session_entry(out_dir, source_key, result["entry"], drive_ids)
-        else:
-            drive_file_id = stored_id
+        force = bool(result["appended"] or result["rebuilt"] or not has_file)
+        drive_ids = with_drive_retries(lambda: upload_drive(
+            source_key,
+            source,
+            out_dir=out_dir,
+            relative=relative,
+            folder_parts=folder_parts,
+            gog_run=runner,
+            force=force,
+        ))
+        drive_file_id = drive_ids["driveFileId"]
+        _persist_session_entry(out_dir, source_key, result["entry"], drive_ids)
 
     payload = {
         "session": sid,

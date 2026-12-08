@@ -26,6 +26,21 @@ two hosts apart. Launchers live outside the repo, so this does not create per-ho
 Sessions mirrored before that date keep their stored Drive file id and stay where they are; only
 new sessions go to the host subfolder. Local copies are unchanged (`~/.pi/agent/agent-sessions-mirror`).
 
+## Drive request cost
+
+The folder and file ids are cached in `.state.json` (`_drive.folders`, `driveVerifiedAt`) and trusted
+for `TUI_SESSION_MIRROR_DRIVE_VERIFY_S` seconds, default 1800. On that basis one completed turn is:
+
+- **1 request** — an upload with `--replace` on the stored file id, when the session grew.
+- **0 requests** — nothing new and the ids were verified inside the window.
+- **2–4 requests** — the cache expired, or any cached id failed: the tree is then re-found from the
+  Drive root (the same path that recreates a deleted folder or file) and verified again.
+
+Set `TUI_SESSION_MIRROR_DRIVE_VERIFY_S=0` to verify on every run (more requests, deletion noticed at
+once). Retries are 3; each retry also drops the cache, so a deleted Drive folder comes back on the
+next attempt instead of waiting for the window.
+
+
 ```bash
 python3 ~/.pi/agent/scripts/tui-session-mirror/tui_session_mirror.py --live --json
 python3 ~/.pi/agent/scripts/tui-session-mirror/tui_session_mirror.py --session-id <uuid> --json

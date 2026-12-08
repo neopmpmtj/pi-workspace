@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -62,29 +63,70 @@ def restore_env(previous: dict):
 
 
 class FakeGog:
-    def __init__(self):
+    """In-memory Drive: search, mkdir, upload. Trash is `remove(name)`."""
+
+    def __init__(self, fail_first: int = 0):
         self.calls: list[list[str]] = []
+        self.fail_first = fail_first
+        self.tree: dict[str, list[dict]] = {"root": []}
         self.n = 0
+        self.folders = 0
 
     def __call__(self, argv: list[str]) -> dict:
         self.calls.append(list(argv))
-        self.n += 1
-        return {"id": f"id-{self.n}"}
-
-
-class FailingThenGog:
-    def __init__(self, fail_calls: int):
-        self.fail_calls = fail_calls
-        self.calls: list[list[str]] = []
-        self.n = 0
-
-    def __call__(self, argv: list[str]) -> dict:
-        self.calls.append(list(argv))
-        if self.fail_calls > 0:
-            self.fail_calls -= 1
+        if self.fail_first > 0:
+            self.fail_first -= 1
             raise SystemExit("[FAIL] gog: boom")
-        self.n += 1
-        return {"id": f"id-{self.n}"}
+        if argv[:2] == ["drive", "search"]:
+            return {"result": self._search(argv[2])}
+        if argv[:2] == ["drive", "mkdir"]:
+            parent = argv[argv.index("--parent") + 1] if "--parent" in argv else "root"
+            name = argv[argv.index("--") + 1]
+            self.folders += 1
+            file_id = f"folder-{self.folders}"
+            self.tree.setdefault(parent, []).append(
+                {"id": file_id, "name": name, "mimeType": mirror.DRIVE_FOLDER_MIME})
+            return {"id": file_id}
+        if argv[:2] == ["drive", "upload"]:
+            if "--replace" in argv:
+                return {"id": argv[argv.index("--replace") + 1]}
+            parent = argv[argv.index("--parent") + 1]
+            name = argv[argv.index("--name") + 1]
+            self.n += 1
+            file_id = f"file-{self.n}"
+            self.tree.setdefault(parent, []).append(
+                {"id": file_id, "name": name, "mimeType": "application/octet-stream"})
+            return {"id": file_id}
+        raise AssertionError(f"unexpected gog call: {argv}")
+
+    def _search(self, query: str) -> list[dict]:
+        match = re.fullmatch(r"'([^']+)' in parents and name = '([^']+)'(?: and mimeType = '([^']+)')?", query)
+        assert match, f"unparsed query: {query}"
+        parent, name, mime = match.groups()
+        want_folder = mime == mirror.DRIVE_FOLDER_MIME
+        found = []
+        for item in self.tree.get(parent, []):
+            if item.get("name") != name:
+                continue
+            if want_folder and item.get("mimeType") != mirror.DRIVE_FOLDER_MIME:
+                continue
+            if not want_folder and item.get("mimeType") == mirror.DRIVE_FOLDER_MIME:
+                continue
+            found.append(dict(item))
+        return found
+
+    def remove(self, name: str) -> None:
+        """Simulate the user deleting a file or folder tree from Drive."""
+        doomed = {name}
+        for parent, items in self.tree.items():
+            for item in list(items):
+                if item.get("name") in doomed:
+                    doomed.add(item["id"])
+        for parent in self.tree:
+            self.tree[parent] = [i for i in self.tree[parent] if i.get("name") not in doomed]
+
+    def uploads(self) -> list[list[str]]:
+        return [call for call in self.calls if call[:2] == ["drive", "upload"]]
 
 
 class OutDirTests(unittest.TestCase):
@@ -268,8 +310,8 @@ class MirrorSessionTests(unittest.TestCase):
             drive=True, gog_run=gog,
         )
         self.assertEqual(result["appended"], 0)
-        self.assertGreater(len(gog.calls), 0)
-        self.assertEqual(result["driveFileId"], "id-3")
+        self.assertGreater(len(gog.uploads()), 0)
+        self.assertEqual(result["driveFileId"], "file-1")
 
     def test_quiet_second_drive_run_makes_no_gog_call(self):
         gog = FakeGog()
@@ -277,14 +319,16 @@ class MirrorSessionTests(unittest.TestCase):
             SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
             drive=True, gog_run=gog,
         )
-        n = len(gog.calls)
-        self.assertGreater(n, 0)
+        n_uploads = len(gog.uploads())
+        calls = len(gog.calls)
+        self.assertGreater(n_uploads, 0)
         second = mirror.mirror_session(
             SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
             drive=True, gog_run=gog,
         )
         self.assertEqual(second["appended"], 0)
-        self.assertEqual(len(gog.calls), n)
+        self.assertEqual(len(gog.uploads()), n_uploads)
+        self.assertEqual(len(gog.calls), calls)
         self.assertEqual(second.get("driveFileId"), first["driveFileId"])
 
     def test_new_bytes_replace_stored_drive_id(self):
@@ -294,7 +338,7 @@ class MirrorSessionTests(unittest.TestCase):
             drive=True, gog_run=gog,
         )
         file_id = first["driveFileId"]
-        n = len(gog.calls)
+        n_uploads = len(gog.uploads())
         extra = line(user("arrived later")).encode()
         with self.source_a.open("ab") as fh:
             fh.write(extra)
@@ -302,10 +346,49 @@ class MirrorSessionTests(unittest.TestCase):
             SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
             drive=True, gog_run=gog,
         )
-        self.assertEqual(len(gog.calls), n + 1)
-        self.assertIn("--replace", gog.calls[-1])
-        self.assertIn(file_id, gog.calls[-1])
+        self.assertEqual(len(gog.uploads()), n_uploads + 1)
+        self.assertIn("--replace", gog.uploads()[-1])
+        self.assertIn(file_id, gog.uploads()[-1])
         self.assertEqual(second["driveFileId"], file_id)
+
+    def test_deleted_drive_file_is_recreated_on_a_quiet_run(self):
+        os.environ[mirror.DRIVE_VERIFY_ENV] = "0"
+        self.addCleanup(os.environ.pop, mirror.DRIVE_VERIFY_ENV, None)
+        gog = FakeGog()
+        first = mirror.mirror_session(
+            SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
+            drive=True, gog_run=gog,
+        )
+        gog.remove(Path(first["path"]).name)
+        uploads = len(gog.uploads())
+        second = mirror.mirror_session(
+            SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
+            drive=True, gog_run=gog,
+        )
+        self.assertEqual(second["appended"], 0)
+        self.assertEqual(len(gog.uploads()), uploads + 1)
+        self.assertIn("--parent", gog.uploads()[-1])
+        self.assertNotEqual(second["driveFileId"], first["driveFileId"])
+
+    def test_deleted_drive_folder_tree_is_rebuilt(self):
+        os.environ[mirror.DRIVE_VERIFY_ENV] = "0"
+        self.addCleanup(os.environ.pop, mirror.DRIVE_VERIFY_ENV, None)
+        gog = FakeGog()
+        mirror.mirror_session(
+            SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
+            drive=True, gog_run=gog,
+        )
+        gog.remove("agent-sessions-mirror")
+        uploads = len(gog.uploads())
+        second = mirror.mirror_session(
+            SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
+            drive=True, gog_run=gog,
+        )
+        self.assertEqual(second["appended"], 0)
+        self.assertEqual(len(gog.uploads()), uploads + 1)
+        rebuilt = [call[call.index("--") + 1] for call in gog.calls if call[:2] == ["drive", "mkdir"]]
+        self.assertIn("agent-sessions-mirror", rebuilt)
+        self.assertTrue(Path(second["path"]).is_file())
 
     def test_no_local_drive_writes_no_jsonl(self):
         gog = FakeGog()
@@ -317,10 +400,10 @@ class MirrorSessionTests(unittest.TestCase):
         self.assertIsNone(result["path"])
         self.assertFalse(dest.exists())
         self.assertTrue((self.out / ".state.json").is_file())
-        self.assertEqual(result["driveFileId"], "id-3")
+        self.assertEqual(result["driveFileId"], "file-1")
         state = json.loads((self.out / ".state.json").read_text(encoding="utf-8"))
         entry = state[f"session:{SID_A}"]
-        self.assertEqual(entry["driveFileId"], "id-3")
+        self.assertEqual(entry["driveFileId"], "file-1")
         self.assertEqual(entry["offset"], self.source_a.stat().st_size)
         self.assertNotIn("path", entry)
         mkdir_names = [call[call.index("--") + 1] for call in gog.calls if call[:2] == ["drive", "mkdir"]]
@@ -332,28 +415,30 @@ class MirrorSessionTests(unittest.TestCase):
             SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
             local=False, drive=True, drive_folder="root/backups/tui", gog_run=gog,
         )
-        mkdir_names = [call[call.index("--") + 1] for call in gog.calls if call[:2] == ["drive", "mkdir"]]
+        mkdirs = [call for call in gog.calls if call[:2] == ["drive", "mkdir"]]
+        mkdir_names = [call[call.index("--") + 1] for call in mkdirs]
         self.assertEqual(mkdir_names[:2], ["backups", "tui"])
-        self.assertIn("--parent", gog.calls[1])
+        self.assertNotIn("--parent", mkdirs[0])
+        self.assertIn("--parent", mkdirs[1])
 
     def test_drive_succeeds_after_two_gog_failures(self):
-        gog = FailingThenGog(2)
+        gog = FakeGog(fail_first=2)
         result = mirror.mirror_session(
             SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
             drive=True, gog_run=gog,
         )
-        self.assertEqual(len(gog.calls), 5)
-        self.assertEqual(result["driveFileId"], "id-3")
+        self.assertEqual(len(gog.uploads()), 1)
+        self.assertEqual(result["driveFileId"], "file-1")
 
     def test_drive_gives_up_after_three_gog_failures(self):
-        gog = FailingThenGog(3)
+        gog = FakeGog(fail_first=99)
         with self.assertRaises(SystemExit) as ctx:
             mirror.mirror_session(
                 SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
                 drive=True, gog_run=gog,
             )
         self.assertIn("[FAIL]", str(ctx.exception))
-        self.assertEqual(len(gog.calls), 3)
+        self.assertGreaterEqual(len(gog.calls), 3)
         state_path = self.out / ".state.json"
         if state_path.is_file():
             state = json.loads(state_path.read_text(encoding="utf-8"))

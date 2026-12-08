@@ -2,8 +2,9 @@
  * tui-session-mirror.ts — keep the session JSONL copy up to date after each
  * final printed answer, without ever delaying the answer.
  *
- * Station: turn_end (completed, no tool results) — the same moment
- * speech-reply speaks. The standalone script does the copy:
+ * Station: every completed turn_end, tools or not — the copy is one fork away,
+ * so it neither waits for a tool-free answer nor delays the answer itself.
+ * The standalone script does the copy:
  *
  *     agent/scripts/tui-session-mirror/tui_session_mirror.py --live --json --drive
  *
@@ -87,7 +88,6 @@ export default function (pi: ExtensionAPI) {
 		if (isSubagent()) return;
 		if (!existsSync(SCRIPT)) return;
 		if (event.outcome !== "completed") return;
-		if (event.toolResults.length > 0) return;
 
 		const cwd = sessionCwd(ctx);
 		latestCwd = cwd;
