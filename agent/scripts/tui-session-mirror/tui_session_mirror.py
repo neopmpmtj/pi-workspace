@@ -8,6 +8,10 @@ The mirror keeps the path the session has under sessions/:
 On demand only. New bytes are appended from the stored offset. A run with
 nothing new leaves the mirror file untouched. mirror_append is the same
 byte copy for a later gitignored file.
+
+Local is on unless --no-local or TUI_SESSION_MIRROR_LOCAL=0. Drive is off
+unless --drive or TUI_SESSION_MIRROR_DRIVE=1. Drive uploads through gog
+using GOG_ACCOUNT; the token is assumed to already exist.
 """
 
 from __future__ import annotations
@@ -16,19 +20,41 @@ import argparse
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
+from typing import Callable
 
 HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "config.json"
 DEFAULT_AGENT_HOME = Path.home() / ".pi" / "agent"
 OUT_DIR_ENV = "TUI_SESSION_MIRROR_OUT_DIR"
+LOCAL_ENV = "TUI_SESSION_MIRROR_LOCAL"
+DRIVE_ENV = "TUI_SESSION_MIRROR_DRIVE"
+DRIVE_FOLDER_ENV = "TUI_SESSION_MIRROR_DRIVE_FOLDER"
+DEFAULT_DRIVE_FOLDER_NAME = "agent-sessions-mirror"
+DRIVE_RETRIES = 3
 SESSION_ID_RE = re.compile(r"^[0-9a-fA-F-]{8,}$")
+DRIVE_STATE_KEY = "_drive"
+
+GogRun = Callable[[list[str]], dict]
 
 
 def default_out_dir() -> Path:
     """Host-local default. The home directory is resolved when the script runs."""
     return Path.home() / ".pi" / "agent" / "agent-sessions-mirror"
+
+
+def _section(raw: dict, key: str) -> dict:
+    value = raw.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def _optional_bool(value, *, key: str) -> bool:
+    if not isinstance(value, bool):
+        raise SystemExit(f"[FAIL] {key} must be a boolean")
+    return value
 
 
 def load_config(path: Path | None = None) -> dict:
@@ -45,6 +71,20 @@ def load_config(path: Path | None = None) -> dict:
     out_dir = raw.get("out_dir")
     if isinstance(out_dir, str) and out_dir.strip():
         cfg["out_dir"] = out_dir
+    local = _section(raw, "tuiSessionMirrorLocal")
+    if "enabled" in local:
+        cfg["tuiSessionMirrorLocal"] = {
+            "enabled": _optional_bool(local["enabled"], key="tuiSessionMirrorLocal.enabled"),
+        }
+    drive = _section(raw, "tuiSessionMirrorDrive")
+    drive_cfg: dict = {}
+    if "enabled" in drive:
+        drive_cfg["enabled"] = _optional_bool(drive["enabled"], key="tuiSessionMirrorDrive.enabled")
+    folder_name = drive.get("folderName")
+    if isinstance(folder_name, str) and folder_name.strip():
+        drive_cfg["folderName"] = folder_name.strip()
+    if drive_cfg:
+        cfg["tuiSessionMirrorDrive"] = drive_cfg
     return cfg
 
 
@@ -60,6 +100,73 @@ def resolve_out_dir(explicit: Path | str | None = None, cfg: dict | None = None)
     if not path.is_absolute():
         raise SystemExit(f"[FAIL] out_dir must be absolute: {path}")
     return path
+
+
+def parse_env_flag(name: str) -> bool | None:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return None
+    value = str(raw).strip().lower()
+    if value in ("0", "false", "off", "no"):
+        return False
+    if value in ("1", "true", "on", "yes"):
+        return True
+    raise SystemExit(f"[FAIL] {name} must be 0 or 1: {raw}")
+
+
+def section_enabled(cfg: dict, key: str, default: bool) -> bool:
+    section = _section(cfg, key)
+    if "enabled" not in section:
+        return default
+    return _optional_bool(section["enabled"], key=f"{key}.enabled")
+
+
+def resolve_sinks(local: bool | None = None, drive: bool | None = None,
+                  cfg: dict | None = None) -> tuple[bool, bool]:
+    cfg = cfg or {}
+    if local is None:
+        env = parse_env_flag(LOCAL_ENV)
+        local = section_enabled(cfg, "tuiSessionMirrorLocal", True) if env is None else env
+    if drive is None:
+        env = parse_env_flag(DRIVE_ENV)
+        drive = section_enabled(cfg, "tuiSessionMirrorDrive", False) if env is None else env
+    if not local and not drive:
+        raise SystemExit("[FAIL] both local and drive sinks are off")
+    return bool(local), bool(drive)
+
+
+def drive_folder_segments(raw: str) -> tuple[str, ...]:
+    """My Drive path. A leading 'root' is the Drive root, not a folder name."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise SystemExit("[FAIL] drive folder is empty")
+    parts = [part for part in raw.replace("\\", "/").split("/") if part and part != "."]
+    if parts and parts[0].lower() == "root":
+        parts = parts[1:]
+    if not parts:
+        raise SystemExit("[FAIL] drive folder is empty")
+    for part in parts:
+        if part == ".." or "/" in part or "\\" in part:
+            raise SystemExit(f"[FAIL] bad drive folder: {raw}")
+    return tuple(parts)
+
+
+def drive_folder_name(cfg: dict | None = None) -> str:
+    name = _section(cfg or {}, "tuiSessionMirrorDrive").get("folderName") or DEFAULT_DRIVE_FOLDER_NAME
+    if not isinstance(name, str):
+        raise SystemExit("[FAIL] tuiSessionMirrorDrive.folderName must be a string")
+    name = name.strip()
+    if not name:
+        raise SystemExit("[FAIL] tuiSessionMirrorDrive.folderName is empty")
+    return name
+
+
+def resolve_drive_folder(explicit: str | None = None, cfg: dict | None = None) -> tuple[str, ...]:
+    """--drive-folder, then TUI_SESSION_MIRROR_DRIVE_FOLDER, then config folderName, then agent-sessions-mirror."""
+    if explicit is not None and str(explicit).strip():
+        raw = str(explicit).strip()
+    else:
+        raw = os.environ.get(DRIVE_FOLDER_ENV, "").strip() or drive_folder_name(cfg)
+    return drive_folder_segments(raw)
 
 
 def encode_cwd(cwd: Path) -> str:
@@ -146,7 +253,113 @@ def save_state(out_dir: Path, state: dict) -> None:
     os.replace(tmp, dest)
 
 
-def mirror_append(source_id: str, source_path: Path, *, out_dir: Path, relative: Path) -> dict:
+def gog_id(payload: object) -> str:
+    if isinstance(payload, dict):
+        for key in ("id", "fileId"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        for key in ("file", "result", "data"):
+            nested = payload.get(key)
+            if isinstance(nested, dict):
+                return gog_id(nested)
+    raise SystemExit(f"[FAIL] gog returned no file id: {payload}")
+
+
+def run_gog(argv: list[str]) -> dict:
+    account = os.environ.get("GOG_ACCOUNT", "").strip()
+    if not account:
+        raise SystemExit("[FAIL] GOG_ACCOUNT is not set")
+    gog = shutil.which("gog")
+    if not gog:
+        raise SystemExit("[FAIL] gog is not on PATH")
+    cmd = [gog, "--json", "--results-only", "--no-input", "-y", "-a", account, *argv]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False)
+    except OSError as exc:
+        raise SystemExit(f"[FAIL] gog: {exc}")
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip().splitlines()
+        tail = err[-1] if err else f"exit {proc.returncode}"
+        raise SystemExit(f"[FAIL] gog: {tail}")
+    text = (proc.stdout or "").strip()
+    if not text:
+        raise SystemExit("[FAIL] gog returned no JSON")
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"[FAIL] gog: not JSON: {exc}")
+    return payload if isinstance(payload, dict) else {"result": payload}
+
+
+def _mkdir_argv(name: str, parent: str | None = None) -> list[str]:
+    argv = ["drive", "mkdir"]
+    if parent:
+        argv.extend(["--parent", parent])
+    argv.extend(["--", name])
+    return argv
+
+
+def ensure_drive_folders(relative: Path, *, out_dir: Path, folder_parts: tuple[str, ...],
+                         gog_run: GogRun) -> str:
+    state = load_state(out_dir)
+    drive = state.get(DRIVE_STATE_KEY) if isinstance(state.get(DRIVE_STATE_KEY), dict) else {}
+    folders = drive.get("folders") if isinstance(drive.get("folders"), dict) else {}
+    parent_id = None
+    walked: list[str] = []
+    for part in (*folder_parts, relative.parts[0]):
+        walked.append(part)
+        key = "/".join(walked)
+        folder_id = folders.get(key)
+        if not isinstance(folder_id, str) or not folder_id.strip():
+            folder_id = gog_id(gog_run(_mkdir_argv(part, parent_id)))
+            folders[key] = folder_id
+            drive["folders"] = folders
+            drive["path"] = "/".join(folder_parts)
+            state[DRIVE_STATE_KEY] = drive
+            save_state(out_dir, state)
+        parent_id = folder_id
+    if not isinstance(parent_id, str) or not parent_id.strip():
+        raise SystemExit("[FAIL] drive folder id missing")
+    return parent_id
+
+
+def with_drive_retries(fn):
+    """Run fn up to DRIVE_RETRIES times. SystemExit from gog is retried; the last one wins."""
+    last: BaseException | None = None
+    for attempt in range(1, DRIVE_RETRIES + 1):
+        try:
+            return fn()
+        except SystemExit as exc:
+            last = exc
+            if attempt >= DRIVE_RETRIES:
+                raise
+    raise last or SystemExit("[FAIL] drive retries exhausted")
+
+
+def upload_drive(source_id: str, source_path: Path, *, out_dir: Path, relative: Path,
+                 folder_parts: tuple[str, ...], gog_run: GogRun) -> dict:
+    relative = checked_relative(relative)
+    folder_id = ensure_drive_folders(relative, out_dir=out_dir, folder_parts=folder_parts, gog_run=gog_run)
+    state = load_state(out_dir)
+    entry = state.get(source_id) if isinstance(state.get(source_id), dict) else {}
+    file_id = entry.get("driveFileId")
+    name = relative.name
+    if isinstance(file_id, str) and file_id.strip():
+        gog_run(["drive", "upload", str(source_path), "--replace", file_id, "--name", name])
+    else:
+        payload = gog_run(["drive", "upload", str(source_path), "--parent", folder_id, "--name", name])
+        file_id = gog_id(payload)
+        entry = dict(entry)
+        entry["driveFileId"] = file_id
+        entry["driveFolderId"] = folder_id
+        state[source_id] = entry
+        save_state(out_dir, state)
+    return {"driveFileId": file_id, "driveFolderId": folder_id}
+
+
+def mirror_append(source_id: str, source_path: Path, *, out_dir: Path, relative: Path,
+                  write_local: bool = True, persist: bool = True) -> dict:
     """Copy new bytes from source_path onto out_dir/relative."""
     source_path = Path(source_path)
     out_dir = Path(out_dir)
@@ -171,59 +384,98 @@ def mirror_append(source_id: str, source_path: Path, *, out_dir: Path, relative:
     state = load_state(root)
     entry = state.get(source_id) if isinstance(state.get(source_id), dict) else {}
     stored_offset = int(entry.get("offset") or 0)
-    for key, other in state.items():
-        if key == source_id or not isinstance(other, dict) or not other.get("path"):
-            continue
-        if Path(str(other["path"])).resolve() == dest:
-            raise SystemExit(f"[FAIL] mirror path already used by {key}: {dest}")
+    if write_local:
+        for key, other in state.items():
+            if key == source_id or key.startswith("_") or not isinstance(other, dict) or not other.get("path"):
+                continue
+            if Path(str(other["path"])).resolve() == dest:
+                raise SystemExit(f"[FAIL] mirror path already used by {key}: {dest}")
 
     size = source_path.stat().st_size
     rebuilt = stored_offset > size
     offset = 0 if rebuilt else stored_offset
-    with source_path.open("rb") as fh:
-        fh.seek(offset)
-        data = fh.read()
-    new_offset = offset + len(data)
+    dest_size = dest.stat().st_size if write_local and dest.is_file() else None
+    dest_mismatch = write_local and dest_size is not None and dest_size != offset
 
-    if data or rebuilt:
+    if write_local and (rebuilt or dest_size is None or dest_mismatch):
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if offset == 0 or rebuilt:
-            dest.write_bytes(data)
-        else:
+        dest.write_bytes(source_path.read_bytes())
+        new_offset = dest.stat().st_size
+        appended = new_offset if rebuilt else max(0, new_offset - offset)
+        wrote = True
+    elif write_local:
+        with source_path.open("rb") as fh:
+            fh.seek(offset)
+            data = fh.read()
+        new_offset = offset + len(data)
+        appended = len(data)
+        wrote = bool(data)
+        if data:
+            dest.parent.mkdir(parents=True, exist_ok=True)
             with dest.open("ab") as fh:
                 fh.write(data)
+    else:
+        appended = max(0, size - offset)
+        new_offset = size
+        wrote = False
 
-    if new_offset != stored_offset or rebuilt or bool(data):
-        state[source_id] = {
-            "offset": new_offset,
-            "path": str(dest),
-            "source": str(source_path),
-        }
+    new_entry = {
+        "offset": new_offset,
+        "source": str(source_path),
+    }
+    if write_local:
+        new_entry["path"] = str(dest)
+    for key in ("driveFileId", "driveFolderId"):
+        if entry.get(key):
+            new_entry[key] = entry[key]
+
+    if persist and (new_offset != stored_offset or rebuilt or wrote):
+        state[source_id] = new_entry
         save_state(root, state)
 
     return {
         "source_id": source_id,
-        "path": str(dest),
-        "appended": len(data),
+        "path": str(dest) if write_local else None,
+        "appended": appended,
         "offset": new_offset,
         "total": new_offset,
         "rebuilt": rebuilt,
         "created_out_dir": created,
+        "entry": new_entry,
     }
 
 
+def _persist_session_entry(out_dir: Path, source_id: str, entry: dict, drive_ids: dict | None) -> None:
+    state = load_state(out_dir)
+    stored = dict(state.get(source_id) or {}) if isinstance(state.get(source_id), dict) else {}
+    stored.update(entry)
+    if drive_ids:
+        stored["driveFileId"] = drive_ids["driveFileId"]
+        stored["driveFolderId"] = drive_ids["driveFolderId"]
+    if "path" not in entry:
+        stored.pop("path", None)
+    state[source_id] = stored
+    save_state(out_dir, state)
+
+
 def mirror_session(session_id: str | None = None, *, out_dir: Path | None = None,
-                   cwd: Path | None = None, agent_home: Path | None = None) -> dict:
+                   cwd: Path | None = None, agent_home: Path | None = None,
+                   local: bool | None = None, drive: bool | None = None,
+                   drive_folder: str | None = None, gog_run: GogRun | None = None,
+                   cfg: dict | None = None) -> dict:
     if session_id is not None and (not isinstance(session_id, str) or not SESSION_ID_RE.fullmatch(session_id)):
         raise SystemExit(f"[FAIL] bad session id: {session_id}")
     agent_home = Path(agent_home) if agent_home else DEFAULT_AGENT_HOME
     cwd = Path(cwd) if cwd else Path.cwd()
     if not cwd.is_absolute():
         cwd = Path.cwd() / cwd
+    cfg = cfg if cfg is not None else load_config()
     if out_dir is None:
-        out_dir = resolve_out_dir(cfg=load_config())
+        out_dir = resolve_out_dir(cfg=cfg)
     else:
         out_dir = resolve_out_dir(out_dir)
+    local, drive = resolve_sinks(local, drive, cfg)
+    folder_parts = resolve_drive_folder(drive_folder, cfg)
 
     source = find_session(agent_home, cwd, session_id)
     header = read_header(source)
@@ -239,8 +491,38 @@ def mirror_session(session_id: str | None = None, *, out_dir: Path | None = None
     except ValueError:
         raise SystemExit(f"[FAIL] session is outside {sessions_root}: {source}")
 
-    result = mirror_append(f"session:{sid}", source, out_dir=out_dir, relative=relative)
-    return {
+    source_key = f"session:{sid}"
+    result = mirror_append(
+        source_key,
+        source,
+        out_dir=out_dir,
+        relative=relative,
+        write_local=local,
+        persist=not drive,
+    )
+    drive_ids = None
+    drive_file_id = None
+    if drive:
+        runner = gog_run or run_gog
+        state = load_state(out_dir)
+        entry = state.get(source_key) if isinstance(state.get(source_key), dict) else {}
+        stored_id = entry.get("driveFileId")
+        has_file = isinstance(stored_id, str) and bool(stored_id.strip())
+        if result["appended"] or result["rebuilt"] or not has_file:
+            drive_ids = with_drive_retries(lambda: upload_drive(
+                source_key,
+                source,
+                out_dir=out_dir,
+                relative=relative,
+                folder_parts=folder_parts,
+                gog_run=runner,
+            ))
+            drive_file_id = drive_ids["driveFileId"]
+            _persist_session_entry(out_dir, source_key, result["entry"], drive_ids)
+        else:
+            drive_file_id = stored_id
+
+    payload = {
         "session": sid,
         "path": result["path"],
         "appended": result["appended"],
@@ -248,7 +530,12 @@ def mirror_session(session_id: str | None = None, *, out_dir: Path | None = None
         "total": result["total"],
         "rebuilt": result["rebuilt"],
         "created_out_dir": result["created_out_dir"],
+        "local": local,
+        "drive": drive,
     }
+    if drive_file_id:
+        payload["driveFileId"] = drive_file_id
+    return payload
 
 
 def list_mirrors(out_dir: Path) -> list[dict]:
@@ -257,26 +544,29 @@ def list_mirrors(out_dir: Path) -> list[dict]:
         return []
     rows = []
     for key, entry in sorted(load_state(Path(out_dir)).items()):
-        if not isinstance(entry, dict):
+        if key.startswith("_") or not isinstance(entry, dict):
             continue
         offset = int(entry.get("offset") or 0)
         source = entry.get("source")
         behind = None
         if isinstance(source, str) and Path(source).is_file():
             behind = max(0, Path(source).stat().st_size - offset)
-        rows.append({
+        row = {
             "id": key,
             "path": entry.get("path"),
             "offset": offset,
             "behind": behind,
-        })
+        }
+        if entry.get("driveFileId"):
+            row["driveFileId"] = entry["driveFileId"]
+        rows.append(row)
     return rows
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="tui_session_mirror.py",
-        description="Copy a pi session to an identical JSONL under out_dir. No flags means --live.",
+        description="Copy a pi session to an identical JSONL under out_dir, and optionally to Drive. No flags means --live.",
     )
     ap.add_argument("--live", action="store_true", help="mirror the newest session for --cwd")
     ap.add_argument("--session-id", help="mirror this session uuid")
@@ -284,9 +574,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cwd", help="directory whose live session to mirror (default: $PWD)")
     ap.add_argument("--list", action="store_true", help="show mirrored sessions and bytes behind; write nothing")
     ap.add_argument("--json", action="store_true", help="print only JSON")
+    ap.add_argument("--no-local", action="store_true", help="skip the local JSONL copy")
+    ap.add_argument("--drive", action="store_true", help="upload the session JSONL through gog")
+    ap.add_argument(
+        "--drive-folder",
+        help="Drive folder under My Drive root (default: agent-sessions-mirror). "
+             "A leading root/ is the Drive root.",
+    )
     args = ap.parse_args(argv)
 
-    out_dir = resolve_out_dir(args.out, load_config())
+    cfg = load_config()
+    out_dir = resolve_out_dir(args.out, cfg)
 
     if args.list:
         rows = list_mirrors(out_dir)
@@ -295,22 +593,30 @@ def main(argv: list[str] | None = None) -> int:
         else:
             for row in rows:
                 behind = "unknown" if row["behind"] is None else str(row["behind"])
-                print(f"{row['id']}\t{row['path']}\tbehind {behind}")
+                extra = f"\tdrive {row['driveFileId']}" if row.get("driveFileId") else ""
+                print(f"{row['id']}\t{row['path']}\tbehind {behind}{extra}")
         return 0
 
     result = mirror_session(
         args.session_id,
         out_dir=out_dir,
         cwd=Path(args.cwd).expanduser() if args.cwd else None,
+        local=False if args.no_local else None,
+        drive=True if args.drive else None,
+        drive_folder=args.drive_folder,
+        cfg=cfg,
     )
     if args.json:
         sys.stdout.write(json.dumps(result, indent=2) + "\n")
     else:
         print(f"session: {result['session']}")
-        print(f"path: {result['path']}")
+        if result.get("path"):
+            print(f"path: {result['path']}")
         print(f"appended: {result['appended']}")
         print(f"offset: {result['offset']}")
         print(f"total: {result['total']}")
+        if result.get("driveFileId"):
+            print(f"drive: {result['driveFileId']}")
         if result["rebuilt"]:
             print("rebuilt: true")
         if result["created_out_dir"]:

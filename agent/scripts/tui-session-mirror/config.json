@@ -1,3 +1,6 @@
 {
-  "_readme": "out_dir is not stored in this tracked file. The default is ~/.pi/agent/agent-sessions-mirror, resolved from the home directory of the host that runs the script. Set TUI_SESSION_MIRROR_OUT_DIR to send copies somewhere else, or pass --out for one run."
+  "_readme": "out_dir is not stored in this tracked file. The default is ~/.pi/agent/agent-sessions-mirror, resolved from the home directory of the host that runs the script. Set TUI_SESSION_MIRROR_OUT_DIR to send copies somewhere else, or pass --out for one run. Local is on unless --no-local or TUI_SESSION_MIRROR_LOCAL=0. Drive is off unless --drive or TUI_SESSION_MIRROR_DRIVE=1. The Drive folder is My Drive root / folderName; --drive-folder or TUI_SESSION_MIRROR_DRIVE_FOLDER overrides it. See config.sample.json for the full shape.",
+  "tuiSessionMirrorDrive": {
+    "folderName": "agent-sessions-mirror"
+  }
 }

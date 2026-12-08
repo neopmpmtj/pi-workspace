@@ -1,0 +1,11 @@
+{
+  "_readme": "Example only. The script reads config.json. Copy a key there to change a host. out_dir, when set, is an absolute path; leave it out to use ~/.pi/agent/agent-sessions-mirror. Flags and TUI_SESSION_MIRROR_LOCAL / TUI_SESSION_MIRROR_DRIVE override these enabled bits for one run or one host. folderName is under My Drive root; a leading root/ is the Drive root. --drive-folder and TUI_SESSION_MIRROR_DRIVE_FOLDER override it.",
+  "out_dir": "/absolute/path/agent-sessions-mirror",
+  "tuiSessionMirrorLocal": {
+    "enabled": true
+  },
+  "tuiSessionMirrorDrive": {
+    "enabled": false,
+    "folderName": "agent-sessions-mirror"
+  }
+}

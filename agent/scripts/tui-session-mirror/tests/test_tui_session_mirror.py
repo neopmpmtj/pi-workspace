@@ -45,11 +45,42 @@ def user(text: str) -> dict:
     }
 
 
+ENV_KEYS = (mirror.OUT_DIR_ENV, mirror.LOCAL_ENV, mirror.DRIVE_ENV, mirror.DRIVE_FOLDER_ENV)
+
+
+def clear_env():
+    previous = {key: os.environ.pop(key, None) for key in ENV_KEYS}
+    return previous
+
+
+def restore_env(previous: dict):
+    for key, value in previous.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+
+
+class FakeGog:
+    def __init__(self):
+        self.calls: list[list[str]] = []
+        self.n = 0
+
+    def __call__(self, argv: list[str]) -> dict:
+        self.calls.append(list(argv))
+        self.n += 1
+        return {"id": f"id-{self.n}"}
+
+
 class OutDirTests(unittest.TestCase):
     def test_tracked_config_has_no_home_path(self):
-        text = (Path(mirror.__file__).resolve().parent / "config.json").read_text(encoding="utf-8")
+        raw = json.loads((Path(mirror.__file__).resolve().parent / "config.json").read_text(encoding="utf-8"))
+        text = json.dumps(raw)
         self.assertNotIn("/home/", text)
-        self.assertNotIn("out_dir", json.loads(text))
+        self.assertNotIn("out_dir", raw)
+        self.assertNotIn("enabled", raw.get("tuiSessionMirrorDrive", {}))
+        self.assertNotIn("tuiSessionMirrorLocal", raw)
+        self.assertEqual(raw.get("tuiSessionMirrorDrive", {}).get("folderName"), "agent-sessions-mirror")
 
     def test_default_out_dir_uses_the_home_directory(self):
         self.assertEqual(
@@ -60,19 +91,17 @@ class OutDirTests(unittest.TestCase):
     def test_env_overrides_the_default(self):
         with tempfile.TemporaryDirectory() as tmp:
             chosen = Path(tmp)
-            previous = os.environ.get(mirror.OUT_DIR_ENV)
+            previous = clear_env()
             os.environ[mirror.OUT_DIR_ENV] = str(chosen)
             try:
                 self.assertEqual(mirror.resolve_out_dir(), chosen)
             finally:
-                if previous is None:
-                    os.environ.pop(mirror.OUT_DIR_ENV, None)
-                else:
-                    os.environ[mirror.OUT_DIR_ENV] = previous
+                restore_env(previous)
 
 
 class MirrorSessionTests(unittest.TestCase):
     def setUp(self):
+        self._env = clear_env()
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.agent = self.root / "agent"
@@ -97,6 +126,7 @@ class MirrorSessionTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+        restore_env(self._env)
 
     def mirror_a(self):
         return mirror.mirror_session(SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd)
@@ -198,6 +228,118 @@ class MirrorSessionTests(unittest.TestCase):
         self.assertEqual(rows[0]["behind"], 0)
         self.assertEqual(Path(first["path"]).read_bytes(), snapshot)
         self.assertEqual((self.out / ".state.json").read_bytes(), state_snapshot)
+
+    def test_both_sinks_off_fails(self):
+        with self.assertRaises(SystemExit) as ctx:
+            mirror.mirror_session(
+                SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
+                local=False, drive=False,
+            )
+        self.assertIn("[FAIL]", str(ctx.exception))
+
+    def test_drive_off_makes_no_gog_call(self):
+        gog = FakeGog()
+        mirror.mirror_session(
+            SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
+            drive=False, gog_run=gog,
+        )
+        self.assertEqual(gog.calls, [])
+
+    def test_first_drive_run_uploads_even_when_local_is_caught_up(self):
+        self.mirror_a()
+        gog = FakeGog()
+        result = mirror.mirror_session(
+            SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
+            drive=True, gog_run=gog,
+        )
+        self.assertEqual(result["appended"], 0)
+        self.assertGreater(len(gog.calls), 0)
+        self.assertEqual(result["driveFileId"], "id-3")
+
+    def test_quiet_second_drive_run_makes_no_gog_call(self):
+        gog = FakeGog()
+        first = mirror.mirror_session(
+            SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
+            drive=True, gog_run=gog,
+        )
+        n = len(gog.calls)
+        self.assertGreater(n, 0)
+        second = mirror.mirror_session(
+            SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
+            drive=True, gog_run=gog,
+        )
+        self.assertEqual(second["appended"], 0)
+        self.assertEqual(len(gog.calls), n)
+        self.assertEqual(second.get("driveFileId"), first["driveFileId"])
+
+    def test_new_bytes_replace_stored_drive_id(self):
+        gog = FakeGog()
+        first = mirror.mirror_session(
+            SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
+            drive=True, gog_run=gog,
+        )
+        file_id = first["driveFileId"]
+        n = len(gog.calls)
+        extra = line(user("arrived later")).encode()
+        with self.source_a.open("ab") as fh:
+            fh.write(extra)
+        second = mirror.mirror_session(
+            SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
+            drive=True, gog_run=gog,
+        )
+        self.assertEqual(len(gog.calls), n + 1)
+        self.assertIn("--replace", gog.calls[-1])
+        self.assertIn(file_id, gog.calls[-1])
+        self.assertEqual(second["driveFileId"], file_id)
+
+    def test_no_local_drive_writes_no_jsonl(self):
+        gog = FakeGog()
+        result = mirror.mirror_session(
+            SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
+            local=False, drive=True, gog_run=gog,
+        )
+        dest = self.out / mirror.encode_cwd(self.cwd) / self.source_a.name
+        self.assertIsNone(result["path"])
+        self.assertFalse(dest.exists())
+        self.assertTrue((self.out / ".state.json").is_file())
+        self.assertEqual(result["driveFileId"], "id-3")
+        state = json.loads((self.out / ".state.json").read_text(encoding="utf-8"))
+        entry = state[f"session:{SID_A}"]
+        self.assertEqual(entry["driveFileId"], "id-3")
+        self.assertEqual(entry["offset"], self.source_a.stat().st_size)
+        self.assertNotIn("path", entry)
+        mkdir_names = [call[call.index("--") + 1] for call in gog.calls if call[:2] == ["drive", "mkdir"]]
+        self.assertEqual(mkdir_names[0], "agent-sessions-mirror")
+
+    def test_drive_folder_overrides_the_default(self):
+        gog = FakeGog()
+        mirror.mirror_session(
+            SID_A, out_dir=self.out, agent_home=self.agent, cwd=self.cwd,
+            local=False, drive=True, drive_folder="root/backups/tui", gog_run=gog,
+        )
+        mkdir_names = [call[call.index("--") + 1] for call in gog.calls if call[:2] == ["drive", "mkdir"]]
+        self.assertEqual(mkdir_names[:2], ["backups", "tui"])
+        self.assertIn("--parent", gog.calls[1])
+
+
+class DriveFolderTests(unittest.TestCase):
+    def setUp(self):
+        self._env = clear_env()
+
+    def tearDown(self):
+        restore_env(self._env)
+
+    def test_default_is_agent_sessions_mirror_at_root(self):
+        self.assertEqual(mirror.resolve_drive_folder(), ("agent-sessions-mirror",))
+        self.assertEqual(mirror.drive_folder_segments("root/agent-sessions-mirror"), ("agent-sessions-mirror",))
+
+    def test_flag_overrides_env_and_config(self):
+        os.environ[mirror.DRIVE_FOLDER_ENV] = "from-env"
+        cfg = {"tuiSessionMirrorDrive": {"folderName": "from-config"}}
+        self.assertEqual(mirror.resolve_drive_folder("from-flag", cfg), ("from-flag",))
+        self.assertEqual(mirror.resolve_drive_folder(None, cfg), ("from-env",))
+        os.environ.pop(mirror.DRIVE_FOLDER_ENV)
+        self.assertEqual(mirror.resolve_drive_folder(None, cfg), ("from-config",))
 
 
 if __name__ == "__main__":
