@@ -101,6 +101,7 @@ agent-template-new-agent/template-new-agent/settings.json
 # session, log and live state
 **/sessions/
 **/logs/
+agent/mirror/
 agent/tmp/
 agent/pi-web-access/
 agent/state/prompt-capture/

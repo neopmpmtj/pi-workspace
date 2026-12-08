@@ -54,7 +54,7 @@
     "gpt-6.1-sol"
   ],
   "theme": "dark",
-  "lastChangelogVersion": "1.7.0",
+  "lastChangelogVersion": "1.8.0",
   "packages": [
     "npm:@llblab/pi-telegram"
   ],
