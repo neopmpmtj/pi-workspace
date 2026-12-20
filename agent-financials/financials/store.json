@@ -102,7 +102,7 @@
     "log": "~/.pi/agent-financials/financials/logs/invoices.jsonl",
     "plan": "~/.pi/agent-financials/financials/docs/enhancements/invoice-intake-pipeline.md",
     "primary_model": "deepseek-flash",
-    "second_opinion": "openai gpt-4o (unavailable until the account is topped up)",
+    "second_opinion": "openai gpt-4o (available; used on reconcile mismatch and when DeepSeek exhausts its reasoning budget)",
     "rasteriser": "pypdfium2 5.14.0 (installed 2026-10-15, pip --break-system-packages)",
     "label": "Financials/Invoices",
     "sender_lists": [
@@ -115,9 +115,12 @@
     "since": "2026-10-15",
     "dedup": "source_ref = <message id>#<sha1(attachment bytes)[:16]>; state keyed on message+filename",
     "senders_allowed": [
-      "facturaelectronica@pingodoce.pt"
+      "facturaelectronica@pingodoce.pt",
+      "noreply@cartaocontinente.pt",
+      "support@digitalocean.com"
     ],
-    "notifies_on_record": true
+    "notifies_on_record": true,
+    "senders_allowed_source": "parameters tab (sender_allow) \u2014 authoritative; senders_allowed here is a snapshot"
   },
   "sibling_home": "~/.pi/agent-financials/financials"
 }
