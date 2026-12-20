@@ -310,11 +310,21 @@ def mark_sender(address, to_key, from_key="sender_pending"):
 def search(since, max_results=25, message_id=None):
     if message_id:
         q = "rfc822msgid:%s" % message_id
+        out = gog(["gmail", "messages", "search", q, "--max", str(max_results)], readonly=True)
     else:
         q = "%s has:attachment filename:pdf -label:%s after:%s" % (
             TRIGGER, LABEL.replace("/", "-"), since.replace("-", "/"))
-    out = gog(["gmail", "messages", "search", q, "--max", str(max_results)], readonly=True)
+        # Gmail lists newest first. Fetch every match in the bounded window so the script can order
+        # the whole set oldest-first before applying --max.
+        out = gog(["gmail", "messages", "search", q, "--all"], readonly=True)
     return out.get("messages") or []
+
+
+def chronological(messages):
+    """Oldest first; the Gmail id breaks ties and an undated message sorts last."""
+    return sorted(messages,
+                  key=lambda m: (str(m.get("date") or "9999-12-31 23:59"),
+                                 str(m.get("id") or "")))
 
 
 def message_detail(mid):
@@ -1179,7 +1189,9 @@ def cmd_scan(args):
             if mid_held and mid_held not in by_id:
                 by_id[mid_held] = {"id": mid_held, "from": addr, "subject": h.get("subject"),
                                    "date": h.get("date")}
-    messages = list(by_id.values())
+    messages = chronological(list(by_id.values()))
+    if args.max and len(messages) > args.max:
+        messages = messages[:args.max]
 
     # Repair pass, before the early return: a message labelled but never archived is invisible to
     # the search above, so nothing else would ever pick it up again.
