@@ -1,0 +1,30 @@
+# gog-sender-screen — one shot, started by gog-sender-screen.timer (every 4 hours).
+#
+# Read-only Gmail check for unknown senders in the last day; asks Pedro on Telegram
+# (block | keep <label> | keep inbox) once per new sender. No model, no tokens.
+# The script self-loads ~/.pi/agent/.env.
+#
+# Install:
+#   cp ~/.pi/scripts/systemd/gog-sender-screen.{service,timer} ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now gog-sender-screen.timer
+#
+# Try once by hand (prints, sends nothing):
+#   ~/.pi/agent/scripts/gog-sender-screen.py --dry-run
+#
+# Uninstall:
+#   systemctl --user disable --now gog-sender-screen.timer
+#   rm ~/.config/systemd/user/gog-sender-screen.{service,timer}
+
+[Unit]
+Description=Gog — new email sender screen (asks block or keep)
+Documentation=file:///home/pmpmt/.pi/agent/scripts/gog-sender-screen.py
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/pmpmt
+Environment=PATH=/home/pmpmt/.pi/agent/bin:/usr/bin:/bin:/usr/local/bin
+Environment=HOME=/home/pmpmt
+ExecStart=/usr/bin/python3 /home/pmpmt/.pi/agent/scripts/gog-sender-screen.py
+TimeoutStartSec=180

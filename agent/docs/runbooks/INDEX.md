@@ -35,6 +35,9 @@ protected from `/archive` — see "Protecting or archiving a doc" at the bottom.
 | [gog-oauth-consent-screen.md](gog-oauth-consent-screen.md) | publishing the consent screen, re-consent chain |
 | [gog-add-tasks-scope.md](gog-add-tasks-scope.md) | adding the Tasks scope |
 | [gog-token-keepalive.md](gog-token-keepalive.md) | keeping the gog token alive |
+| [gog-cousin-joe-auto.md](gog-cousin-joe-auto.md) | Cousin Joe "Mapa de Fornecedores" automation: every 15 min, its state/lock/log, dry-run |
+| [gog-inbox-digest.md](gog-inbox-digest.md) | twice-daily read-only Gmail digest to Telegram: groups, numbering, sender registry, reply-by-number loop |
+| [gog-sender-screen.md](gog-sender-screen.md) | new unknown sender watcher every 4 h: Telegram ask `block | keep <label> | keep inbox`, pending state |
 | [deepseek-credit-monitor.md](deepseek-credit-monitor.md) | never run out of DeepSeek credit: 30-minute free balance check, warn < USD 2.50, repeat < USD 2.00, recovery line, `/balance` |
 | [google-keep-read-all.md](google-keep-read-all.md) | Keep read access |
 | [voice-first-accessibility.md](voice-first-accessibility.md) | the agent talks back: one speech seam (`scripts/speech/speak.sh`), per-surface wiring, what changes in reply shape when the user cannot read |

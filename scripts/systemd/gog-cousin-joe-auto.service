@@ -1,0 +1,34 @@
+# gog-cousin-joe-auto — one shot, started by gog-cousin-joe-auto.timer.
+#
+# Automatically processes Cousin Joe's "Mapa de Fornecedores" emails: the wrapper
+# scans Gmail INBOX for his Mapa threads and runs process_fornecedores.py, which
+# replies with the finished workbook and archives the original.
+#
+# Install:
+#   cp ~/.pi/scripts/systemd/gog-cousin-joe-auto.{service,timer} ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now gog-cousin-joe-auto.timer
+#
+# Try once by hand (no changes):
+#   ~/.pi/agent/scripts/gog-cousin-joe/cousin-joe-auto.py --dry-run --verbose
+#
+# Uninstall:
+#   systemctl --user disable --now gog-cousin-joe-auto.timer
+#   rm ~/.config/systemd/user/gog-cousin-joe-auto.{service,timer}
+#
+# Runs whether or not the pi agent is up. The wrapper self-loads ~/.pi/agent/.env.
+# No StandardOutput/StandardError override: the script writes its own log at
+# ~/.pi/agent/logs/cousin-joe-auto.log; stdout goes to journald.
+
+[Unit]
+Description=Gog — Cousin Joe Mapa de Fornecedores auto-processor
+Documentation=file:///home/pmpmt/.pi/agent/scripts/gog-cousin-joe/cousin-joe-auto.py
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/pmpmt
+Environment=PATH=/home/pmpmt/.pi/agent/bin:/usr/bin:/bin:/usr/local/bin
+Environment=HOME=/home/pmpmt
+ExecStart=/usr/bin/python3 /home/pmpmt/.pi/agent/scripts/gog-cousin-joe/cousin-joe-auto.py
+TimeoutStartSec=1800

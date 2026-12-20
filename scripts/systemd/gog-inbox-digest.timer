@@ -1,0 +1,17 @@
+# gog-inbox-digest.timer — twice daily at 08:30 and 18:00 Europe/Lisbon.
+#
+# Persistent=true: a missed digest is replayed once after downtime.
+# Europe/Lisbon is explicit on purpose — the host clock is UTC.
+
+[Unit]
+Description=Gog — inbox digest twice daily (08:30 and 18:00 Lisbon)
+
+[Timer]
+OnCalendar=*-*-* 08:30:00 Europe/Lisbon
+OnCalendar=*-*-* 18:00:00 Europe/Lisbon
+Persistent=true
+AccuracySec=1min
+Unit=gog-inbox-digest.service
+
+[Install]
+WantedBy=timers.target

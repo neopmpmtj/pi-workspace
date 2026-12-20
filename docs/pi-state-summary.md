@@ -162,6 +162,10 @@ Git submodules under `agent/skills/`: `agent-replica-adapt`, `pi-prompt-dump`, `
   `parity-alert.sh`, `backup-host-state.sh`, `update-pi-both-hosts.sh`, `env.sh`
   (single source for the nvm node path), plus `scripts/systemd/pi-host-backup.*` and
   `pi-parity-check.*`
+- **agent/scripts/** — agent-side jobs: gog token keepalive, DeepSeek monitors, speech/wakeword,
+  `gog-cousin-joe/` (Cousin Joe Mapa automation via `gog-cousin-joe-auto.timer`) and
+  `gog-inbox-digest.py` (twice-daily read-only digest to Telegram via `gog-inbox-digest.timer`) and
+  `gog-sender-screen.py` (new unknown sender ask, every 4 h via `gog-sender-screen.timer`); map in `docs/SCRIPTS.md`
 - **.githooks/** — `post-merge`: initialises missing submodules and reinstalls
   `agent/` + `agent/npm/` only when their locks arrive. Active via
   `git config core.hooksPath .githooks` on both hosts

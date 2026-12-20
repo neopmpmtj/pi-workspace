@@ -1,0 +1,13 @@
+# gog-cousin-joe-auto.timer — every 15 minutes (see the .service for install/uninstall).
+
+[Unit]
+Description=Gog — Cousin Joe auto-processor (every 15 min)
+
+[Timer]
+OnCalendar=*:0/15:00
+OnBootSec=3min
+AccuracySec=30s
+Unit=gog-cousin-joe-auto.service
+
+[Install]
+WantedBy=timers.target

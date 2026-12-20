@@ -1,0 +1,30 @@
+# gog-inbox-digest — one shot, started by gog-inbox-digest.timer (08:30 and 18:00 Lisbon).
+#
+# Read-only Gmail inbox digest delivered to Pedro's Telegram via the Bot API.
+# No model, no tokens; never marks read, archives or labels. The script self-loads
+# ~/.pi/agent/.env.
+#
+# Install:
+#   cp ~/.pi/scripts/systemd/gog-inbox-digest.{service,timer} ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now gog-inbox-digest.timer
+#
+# Try once by hand (prints, changes and sends nothing):
+#   ~/.pi/agent/scripts/gog-inbox-digest.py --dry-run
+#
+# Uninstall:
+#   systemctl --user disable --now gog-inbox-digest.timer
+#   rm ~/.config/systemd/user/gog-inbox-digest.{service,timer}
+
+[Unit]
+Description=Gog — read-only Gmail inbox digest to Telegram
+Documentation=file:///home/pmpmt/.pi/agent/scripts/gog-inbox-digest.py
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/pmpmt
+Environment=PATH=/home/pmpmt/.pi/agent/bin:/usr/bin:/bin:/usr/local/bin
+Environment=HOME=/home/pmpmt
+ExecStart=/usr/bin/python3 /home/pmpmt/.pi/agent/scripts/gog-inbox-digest.py
+TimeoutStartSec=300

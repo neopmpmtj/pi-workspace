@@ -1,0 +1,14 @@
+# gog-sender-screen.timer — every 4 hours (00, 04, 08, 12, 16, 20 Europe/Lisbon).
+# Pedro chose a 4-hour cadence (2026-12-20), not 15 minutes.
+
+[Unit]
+Description=Gog — new sender screen every 4 hours
+
+[Timer]
+OnCalendar=*-*-* 00,04,08,12,16,20:00:00 Europe/Lisbon
+Persistent=true
+AccuracySec=1min
+Unit=gog-sender-screen.service
+
+[Install]
+WantedBy=timers.target
