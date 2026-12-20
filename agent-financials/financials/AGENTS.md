@@ -162,5 +162,10 @@ Telegram path it uses to tell the operator what was recorded or what needs a dec
 ## Honesty
 
 If `fin` refuses or fails, report the refusal. Never claim a row was recorded unless the tool returned
-`"verified": true`. If you are unsure how something should be recorded, ask rather than inventing a
+`"verified": true`.
+
+When an invoice or receipt cannot be read, or its lines do not reconcile, the pipeline flags it on
+Telegram and records nothing — there is no zero-amount or `INVOICE TOTAL (detail disputed)` row.
+`fin` rejects non-positive amounts. If you cannot determine the detail or value, ask the operator;
+never enter 0. If you are unsure how something should be recorded, ask rather than inventing a
 convention — a wrong row costs more than a question.

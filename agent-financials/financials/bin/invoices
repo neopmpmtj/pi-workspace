@@ -133,8 +133,8 @@ Rules:
     breakdown as line_items -- one entry per printed charge (for example 'Electricity' and 'Taxes
     and charges' on an electricity bill). Attach a discount or credit line to the charge it belongs
     to via "discount", and keep "total" as the amount ACTUALLY CHARGED for that charge, so the
-    lines still sum to total_payable. NEVER return an empty line_items list while total_payable is
-    present: the lines are what must sum to it.
+    lines still sum to total_payable (or to total_gross under rule 14). NEVER return an empty
+    line_items list while total_payable is present: the lines are what must sum to it.
 
 Return only the JSON object."""
 
@@ -538,11 +538,18 @@ def line_sum(parsed):
     return round(sum(float(i.get("total") or 0) for i in (parsed.get("line_items") or [])), 2)
 
 
+def recorded_total(parsed):
+    """What the Sheet will count for this reading: the sum of its line amounts."""
+    return round(sum(float(i.get("total") or 0) for i in (parsed.get("line_items") or [])), 2)
+
+
 def reconcile(parsed):
     payable = parsed.get("total_payable")
     if payable is None:
         return False, "no total_payable in the extraction"
     lines = parsed.get("line_items") or []
+    if not lines:
+        return False, "no line_items in the extraction"
     bad = []
     for i, line in enumerate(lines, 1):
         try:
@@ -587,14 +594,8 @@ def arbitrate(primary, second):
     if s_ok and same_total:
         return "record", sp, "second opinion is self-consistent and agrees on the total (%s)" % s_why
     if same_total:
-        try:
-            total = float(sp.get("total_payable") or 0)
-        except (TypeError, ValueError):
-            total = 0.0
-        if total <= 0:
-            return "ask", None, ("both readings agree on a zero/negative total but neither "
-                                  "reconciles (%s)" % why)
-        return "total_only", sp, "both readings agree on the total but neither reconciles (%s)" % why
+        return "ask", None, ("both readings agree on the total %s but the line detail does not "
+                              "reconcile (%s)" % (sp.get("total_payable"), why))
     return "ask", None, ("the two readings disagree on the total: %.2f vs %s"
                          % (float(primary.get("total_payable") or 0), sp.get("total_payable")))
 
@@ -606,6 +607,17 @@ def record_invoice(parsed, vendor, source_ref, filename, date_fallback, dry=Fals
     lines = parsed.get("line_items") or []
     if not lines:
         return {"ok": False, "error": "no line items to record"}
+    bad = []
+    for i, line in enumerate(lines, 1):
+        try:
+            v = float(line.get("total"))
+        except (TypeError, ValueError):
+            v = None
+        if v is None or v <= 0:
+            bad.append(i)
+    if bad:
+        return {"ok": False, "error": "refusing to record non-positive line total at line(s) %s"
+                % ",".join(str(i) for i in bad)}
     currency = (parsed.get("currency") or "EUR")[:3].upper()
     date = parsed.get("invoice_date") or date_fallback
     first, rest = lines[0], lines[1:]
@@ -1095,17 +1107,12 @@ def cmd_photo(args):
         if action == "ask":
             report["ok"] = False
             report["recorded"] = False
-            report["message"] = "nothing recorded - the two readings disagree: %s" % note
+            report["message"] = "nothing recorded - the readings do not reconcile: %s" % note
             if not args.dry_run:
-                notify("A photographed document needs a look - the two readings disagree.\n\n"
+                notify("A photographed document needs a look - the readings do not reconcile.\n\n"
                        "%s\n\nNothing was recorded." % note)
             print(json.dumps(report, indent=1, ensure_ascii=False))
             return
-        if action == "total_only":
-            chosen = dict(chosen)
-            chosen["line_items"] = [{"description": "DOCUMENT TOTAL (detail disputed)",
-                                     "quantity": None, "unit_price": None, "discount": 0,
-                                     "total": chosen.get("total_payable")}]
         parsed = chosen
         report["parsed"] = parsed
     report["reconciles"] = bool(ok)
@@ -1113,7 +1120,7 @@ def cmd_photo(args):
 
     vendor = (parsed.get("vendor_name") or "").strip() or "Unknown merchant"
     cur = (parsed.get("currency") or "EUR")[:3].upper()
-    total = parsed.get("total_payable")
+    total = recorded_total(parsed)
     date = parsed.get("invoice_date") or args.date
     report.update({"vendor": vendor, "total": total, "currency": cur, "date": date})
     if not date:
@@ -1166,6 +1173,10 @@ def cmd_photo(args):
         report["ok"] = False
         report["recorded"] = False
         report["error"] = out.get("error") or "fin refused the record"
+        if not args.dry_run:
+            notify("A photographed document was read but could not be recorded - needs a look.\n\n"
+                   "%s - %s%s, %s\n\n%s\n\nNothing was recorded."
+                   % (vendor, total, cur, date, report["error"]))
         print(json.dumps(report, indent=1, ensure_ascii=False))
         return
     report["record"] = out.get("record_id")
@@ -1189,6 +1200,16 @@ def cmd_photo(args):
 def cmd_scan(args):
     env = load_env()
     state = load_state()
+    flagged = state.setdefault("flagged", {})
+
+    def flag_once(key, text):
+        if args.dry_run:
+            return
+        if flagged.get(key) == text:
+            return
+        flagged[key] = text
+        notify(text)
+
     since = args.since or state.get("since") or today()
     lists = sender_lists()
     try:
@@ -1301,8 +1322,12 @@ def cmd_scan(args):
                     # to the other model reading the original PDF rather than retrying this mail forever.
                     fallback = call_openai_pdf(pdf_path, env)
                     if fallback.get("error"):
-                        report["errors"].append({"message": mid, "stage": "primary",
-                                                 "error": primary["error"] + "; openai fallback: " + fallback["error"]})
+                        err = primary["error"] + "; openai fallback: " + fallback["error"]
+                        report["errors"].append({"message": mid, "stage": "primary", "error": err})
+                        flag_once("%s#read" % mid,
+                                  "Invoice could not be read - needs a look.\n\n"
+                                  "From: %s\nSubject: %s\nFile: %s\n\n%s\n\nNothing was recorded."
+                                  % (addr, m.get("subject") or "-", att.get("filename"), err))
                         continue
                     logline({"event": "primary_fallback_openai", "message": mid,
                              "error": primary["error"]})
@@ -1320,31 +1345,31 @@ def cmd_scan(args):
                     if action == "ask":
                         report["errors"].append({"message": mid, "stage": "reconcile",
                                                  "detail": note})
-                        if not args.dry_run:
-                            notify("Invoice needs a look - the two readings disagree.\n\n"
-                                   "From: %s\nSubject: %s\nFile: %s\n\n%s\n\n"
-                                   "Nothing was recorded. Reply and I will sort it."
-                                   % (addr, m.get("subject") or "-", att.get("filename"), note))
+                        flag_once("%s#reconcile" % mid,
+                                  "Invoice needs a look - the readings do not reconcile.\n\n"
+                                  "From: %s\nSubject: %s\nFile: %s\n\n%s\n\n"
+                                  "Nothing was recorded. Reply and I will sort it."
+                                  % (addr, m.get("subject") or "-", att.get("filename"), note))
                         continue
-                    if action == "total_only":
-                        chosen = dict(chosen)
-                        chosen["line_items"] = [{"description": "INVOICE TOTAL (detail disputed)",
-                                                 "quantity": None, "unit_price": None,
-                                                 "discount": 0, "total": chosen.get("total_payable")}]
                     parsed = chosen
                 vendor = (parsed.get("vendor_name") or addr).strip()
                 msg_date = (m.get("date") or "")[:10] or today()
                 # D3/D8: is this purchase already in the Sheet? An emailed invoice is ALWAYS recorded
                 # -- what a match can change is whether an earlier photograph of the same purchase
                 # survives beside it.
+                charged = recorded_total(parsed)
                 match, why_match = find_purchase_match(
-                    vendor, parsed.get("total_payable"), parsed.get("invoice_date") or msg_date,
+                    vendor, charged, parsed.get("invoice_date") or msg_date,
                     ledger)
                 out = record_invoice(parsed, vendor, source_ref, att.get("filename"),
                                      msg_date, dry=args.dry_run)
                 if not out.get("ok"):
-                    report["errors"].append({"message": mid, "stage": "record",
-                                             "error": out.get("error")})
+                    err = out.get("error")
+                    report["errors"].append({"message": mid, "stage": "record", "error": err})
+                    flag_once("%s#record" % mid,
+                              "Invoice was read but could not be recorded - needs a look.\n\n"
+                              "From: %s\nSubject: %s\nFile: %s\n\n%s\n\nNothing was recorded."
+                              % (addr, m.get("subject") or "-", att.get("filename"), err))
                     continue
                 superseded = ""
                 if match and match["channel"] == "photo":
@@ -1355,7 +1380,7 @@ def cmd_scan(args):
                             match["record"],
                             "superseded by the emailed invoice %s (record %s, %s %s%s)"
                             % (source_ref, out.get("record_id"), vendor,
-                               parsed.get("total_payable"), parsed.get("currency") or "EUR"))
+                               charged, parsed.get("currency") or "EUR"))
                         report.setdefault("superseded", []).append(hid)
                         if hid.get("hidden_items"):
                             superseded = ("\nHidden: record %s, entered from your photograph of %s "
@@ -1367,7 +1392,7 @@ def cmd_scan(args):
                     # written with no record that they existed -- and a re-run would duplicate them.
                     mark_seen(state, mid, att.get("filename"), sha, out.get("record_id"))
                     recorded_any = True
-                    amount = parsed.get("total_payable")
+                    amount = charged
                     cur = (parsed.get("currency") or "EUR")
                     notify("Recorded from your mail: %s - %s%s (%d line%s) - %s%s"
                            % (vendor, amount, cur, out.get("items") or 0,
@@ -1379,13 +1404,16 @@ def cmd_scan(args):
                 report["processed"].append({
                     "message": mid, "file": att.get("filename"), "record": out.get("record_id"),
                     "items": out.get("items"), "vendor": vendor,
-                    "total": parsed.get("total_payable"), "currency": parsed.get("currency"),
+                    "total": charged, "currency": parsed.get("currency"),
                     "note": note,
                     "would_write": out.get("would_write") if args.dry_run else None})
             except SystemExit:
                 raise
             except Exception as exc:  # noqa: BLE001
                 report["errors"].append({"message": mid, "stage": "unexpected", "error": str(exc)[:200]})
+                flag_once("%s#unexpected" % mid,
+                          "Invoice processing failed - needs a look.\n\nMessage: %s\n\n%s\n\n"
+                          "Nothing was recorded." % (mid, str(exc)[:200]))
 
         if (recorded_any or all_already_known) and not args.dry_run:
             ensure_label()

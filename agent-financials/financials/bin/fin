@@ -149,8 +149,8 @@ def require_positive_amount(value, label="amount"):
     n = as_number(value)
     if n == "":
         die("%s is required" % label)
-    if float(n) < 0:
-        die("%s must be a positive number, got %s" % (label, as_text(n)))
+    if float(n) <= 0:
+        die("%s must be a positive number (non-zero), got %s" % (label, as_text(n)))
     return n
 
 

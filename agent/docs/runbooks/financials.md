@@ -54,6 +54,10 @@ discount is recorded in `total_discount` and on the last article's `discount` fi
 is accepted when `total_gross - total_discount = total_payable`. A zero payable never becomes an
 `INVOICE TOTAL (detail disputed)` placeholder.
 
+An invoice that cannot be read, or whose lines do not reconcile even after the second opinion, is
+**flagged on Telegram and nothing is recorded** (one flag per problem; the scan retries quietly).
+`fin` refuses non-positive amounts, so no row can enter as 0 or a disputed placeholder.
+
 ```bash
 cp ~/.pi/scripts/systemd/financials-invoices.{service,timer} ~/.config/systemd/user/
 systemctl --user daemon-reload
