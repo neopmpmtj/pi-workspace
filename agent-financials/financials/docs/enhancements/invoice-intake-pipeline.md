@@ -107,7 +107,7 @@ reading a different rendering of the same document is a stronger check than the 
 - **The Sheet's column order is the contract** — the pipeline writes only through `fin`, which
   resolves columns by header name and refuses unknown ones.
 - **`source` = `receipt`** for invoices carrying product lines, `manual` otherwise; `type` = `expense`.
-- **Gmail label**: a new label (proposed `Financials/Invoices`). The old `Facturas/Processadas` is not
+- **Gmail label**: a new label (proposed `Compras-Faturas`). The old `Facturas/Processadas` is not
   reused — it belongs to a different app and a different account context.
 - **The operator's mailbox is modified.** Labelling and archiving are real, visible changes to real
   mail, and that is the one irreversible-feeling action here (it is trivially reversible in Gmail).
@@ -220,7 +220,7 @@ approval as a package install.**
   `--remove` is **not repeatable**: `--remove INBOX --remove UNREAD` sends only `UNREAD`, so the label
   was applied, the call exited 0, the log claimed `labelled_archived`, and the message stayed in the
   inbox. Fixed to one comma-separated `--remove INBOX,UNREAD`. The breakage also exposed a
-  second-order gap: the scan's search excludes `-label:Financials/Invoices`, so a labelled but
+  second-order gap: the scan's search excludes `-label:Compras-Faturas`, so a labelled but
   unarchived message was **invisible to every later run** — the repair pass `archive_leftovers()` now
   archives anything under the label still `in:inbox` on every scan.
 
@@ -230,7 +230,7 @@ approval as a package install.**
   decision on inbound mail — *"log none inbound from past: start from now"* — and avoids a flood of
   months-old invoices arriving at once.
 - **Re-ask cadence.** — **Resolved: immediately on first sight, then once a day** (D13).
-- **Label name.** — **Resolved: `Financials/Invoices`** (D13).
+- **Label name.** — **Resolved: `Compras-Faturas`** (D13).
 - **Cross-check tolerance.** *Resolved by D10–D12* — escalate for a second opinion, record only what
   is corroborated, ask when it is not. The residual question is the **numeric** tolerance: proposed
   **±€0.02**, since Portuguese shelf prices are VAT-inclusive and line totals should be exact, so a

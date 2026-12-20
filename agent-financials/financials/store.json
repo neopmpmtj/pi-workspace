@@ -83,7 +83,7 @@
     "primary_model": "deepseek-flash",
     "second_opinion": "openai gpt-4o (second opinion; fallback when DeepSeek exhausts its reasoning budget)",
     "rasteriser": "pypdfium2 (Python module)",
-    "label": "Financials/Invoices",
+    "label": "Compras-Faturas",
     "sender_lists": [
       "sender_allow",
       "sender_block",

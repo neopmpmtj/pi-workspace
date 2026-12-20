@@ -15,13 +15,13 @@ Baseline read from source on 2026-10-15, not from memory.
 
 - **The only automatic intake is email.** `~/.pi/financials/bin/invoices scan` searches
   `(subject:invoice OR subject:fatura OR subject:factura OR subject:recibo) has:attachment filename:pdf
-  -label:Financials/Invoices after:<date>` with the window bounded to 30 days, gates the sender through
+  -label:Compras-Faturas after:<date>` with the window bounded to 30 days, gates the sender through
   `parameters` rows `sender_allow` / `sender_block` / `sender_pending` (unknown → held and asked about,
   never dropped), downloads the PDF with `gog gmail attachment`, rasterises it with `pypdfium2`, reads it
   with `deepseek-flash` vision against the ported 20-rule prompt, **reconciles** the lines against the
   document's own printed total (±€0.02), escalates to `gpt-4o` on a mismatch, and records through `fin`
   with `--source-ref <message id>#<sha1(bytes)[:16]>`, `--source-file <filename>`, `--source receipt`.
-  On success the message is labelled `Financials/Invoices` and archived, and the operator is notified.
+  On success the message is labelled `Compras-Faturas` and archived, and the operator is notified.
   `financials-invoices.timer` runs it every 15 minutes (`OnCalendar=*:0/15`, `Persistent=true`).
 - **`invoices extract <path>`** reads a local **PDF** end to end and prints what would be recorded.
   Never writes. **No image input.**

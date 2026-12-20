@@ -15,6 +15,7 @@ Gmail invoice intake from a 15-minute timer on the VPS.
 | Sheet | `Financials`, id `1DoR-yCeDKj8xFEN5MGQlTucg8QVtx8hD8whDNwICr-M` — pointer `store.json` |
 | Wrapper | `bin/fin` — the only route to the Sheet (no delete; `--dry-run`; every write read back) |
 | Invoice intake | `bin/invoices` — `scan` (Gmail), `photo` (local image/scan), `senders`/`allow`/`block` |
+| Gmail label | `Compras-Faturas` (renamed from `Financials/Invoices` on 2026-12-20; also `bin/invoices` `LABEL` and `store.json`) |
 | Notify | `bin/notify "text"` (Telegram to `~/.pi/agent/telegram.json` paired chat; `--check` sends nothing) |
 | Timer units | `~/.pi/scripts/systemd/financials-invoices.{service,timer}` → `~/.config/systemd/user/` (VPS only) |
 | Logs | `~/.pi/agent-financials/financials/logs/` (`fin.jsonl`, `changes.jsonl`, `invoices.jsonl`) |

@@ -54,7 +54,7 @@ LOG = os.path.join(LOGDIR, "invoices.jsonl")
 FIN = os.path.join(BASE, "bin/fin")
 REMIND = os.path.join(BASE, "bin/notify")
 
-LABEL = "Financials/Invoices"
+LABEL = "Compras-Faturas"
 TRIGGER = "(subject:invoice OR subject:fatura OR subject:factura OR subject:recibo)"
 
 PRIMARY_MODEL = "deepseek-flash"          # vision, verified live 2026-10-15
@@ -370,7 +370,7 @@ def label_and_archive(mid):
 def archive_leftovers():
     """Archive processed mail still sitting in the inbox.
 
-    The main search excludes `-label:Financials/Invoices`, so a message that was labelled but NOT
+    The main search excludes `-label:Compras-Faturas`, so a message that was labelled but NOT
     archived became invisible to every later run -- which is exactly what the non-repeatable
     `--remove` bug produced. This pass is what makes "processed mail does not stay in the inbox"
     true, and it repairs anything that slipped through.
