@@ -195,6 +195,8 @@ cd ~/.pi/agent-financials/financials && pi-financials -p "<the user's words>"
   `bin/fin` wrapper is the only route.
 - A photographed or scanned receipt: hand the sibling the image's local path and say to record it;
   its `bin/invoices photo` is the only route (never read the image and type the numbers in yourself).
+  Several photos sent together are separate receipts unless he says they are one tall document: call
+  `bin/invoices photo` once per image (one call with two images merges them into one document).
 - Only a result with `"verified": true` (or a record id from the tool output) counts as recorded; report
   the record id, the totals, or the refusal.
 

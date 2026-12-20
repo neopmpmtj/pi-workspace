@@ -107,11 +107,17 @@ Rules:
     when several lines share a description. One printed article = one entry.
 12. If a line has no quantity or unit price printed (e.g. a fixed-price item), set quantity and
     unit_price to null and keep the printed line total in "total".
-13. If a discount or savings line follows an article (e.g. 'Poupanca Imediata', 'Promo'), attach
-    that value to the preceding article's "discount" field, and keep "total" as the amount actually
-    charged for that article.
-14. The sum of every line_items "total" must equal total_payable. If your reading does not satisfy
-    this, re-read the document and correct it before answering.
+13. If a discount or savings line follows a single article (e.g. 'Poupanca Imediata', 'Promo'),
+    attach that value to the preceding article's "discount" field, and keep "total" as the amount
+    actually charged for that article.
+14. A discount that applies to the whole receipt/invoice (e.g. 'Desconto Cartao Utilizado', 'Saldo
+    Pingo Doce', 'TOTAL POUPANCA', 'Descontos Extra') is NOT an article: never create a line item
+    for it and NEVER zero, reduce or make negative any article's "total". Keep each article's
+    printed line total in "total", put the discount value in total_discount, and attach it to the
+    last article's "discount" field if no article already carries it. In this case the sum of
+    line_items "total" equals total_gross and total_gross - total_discount = total_payable.
+    Otherwise the sum of line_items "total" must equal total_payable. If your reading does not
+    satisfy one of these, re-read the document and correct it before answering.
 15. If the document is not an invoice or receipt, or holds no extractable data, return
     {"error": "No invoice data found"}.
 16. If a field is uncertain, return null for it rather than guessing.
@@ -548,7 +554,22 @@ def reconcile(parsed):
     if bad:
         return False, "non-positive line total at line(s) %s" % ",".join(str(i) for i in bad)
     s = line_sum(parsed)
-    return abs(s - float(payable)) <= TOLERANCE, "lines %.2f vs payable %.2f" % (s, float(payable))
+    try:
+        pay = float(payable)
+    except (TypeError, ValueError):
+        return False, "total_payable is not a number: %r" % (payable,)
+    if abs(s - pay) <= TOLERANCE:
+        return True, "lines %.2f vs payable %.2f" % (s, pay)
+    gross, disc = parsed.get("total_gross"), parsed.get("total_discount")
+    if gross is not None and disc is not None:
+        try:
+            g, d = float(gross), float(disc)
+        except (TypeError, ValueError):
+            g = d = None
+        if g is not None and abs(g - d - pay) <= TOLERANCE and abs(s - g) <= TOLERANCE:
+            return True, ("lines %.2f match gross %.2f less invoice discount %.2f = payable %.2f"
+                          % (s, g, d, pay))
+    return False, "lines %.2f vs payable %.2f" % (s, pay)
 
 
 def arbitrate(primary, second):
@@ -566,6 +587,13 @@ def arbitrate(primary, second):
     if s_ok and same_total:
         return "record", sp, "second opinion is self-consistent and agrees on the total (%s)" % s_why
     if same_total:
+        try:
+            total = float(sp.get("total_payable") or 0)
+        except (TypeError, ValueError):
+            total = 0.0
+        if total <= 0:
+            return "ask", None, ("both readings agree on a zero/negative total but neither "
+                                  "reconciles (%s)" % why)
         return "total_only", sp, "both readings agree on the total but neither reconciles (%s)" % why
     return "ask", None, ("the two readings disagree on the total: %.2f vs %s"
                          % (float(primary.get("total_payable") or 0), sp.get("total_payable")))

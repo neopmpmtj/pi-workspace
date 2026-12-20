@@ -48,6 +48,11 @@ Telegram. A normal run looks back at most 30 days; an explicit `--since YYYY-MM-
 given (one-off backfill).
 Matches are processed **oldest first** (first in, first processed): the scan fetches every match
 in the window (`gog ... search --all`), sorts by message date ascending, then applies `--max` (25).
+Invoice-level discounts (e.g. `Desconto Cartão Utilizado`, `Saldo Pingo Doce`, `TOTAL POUPANÇA`)
+are kept out of the article line totals: lines keep their printed totals (sum = `total_gross`), the
+discount is recorded in `total_discount` and on the last article's `discount` field, and the reading
+is accepted when `total_gross - total_discount = total_payable`. A zero payable never becomes an
+`INVOICE TOTAL (detail disputed)` placeholder.
 
 ```bash
 cp ~/.pi/scripts/systemd/financials-invoices.{service,timer} ~/.config/systemd/user/
