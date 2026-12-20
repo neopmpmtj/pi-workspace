@@ -29,6 +29,7 @@ HEADING = re.compile(r"^\s{0,3}#{1,6}\s*")
 BULLET = re.compile(r"^\s{0,3}[-*+]\s+")
 NUMBERED = re.compile(r"^\s{0,3}\d+[.)]\s+")
 EMPHASIS = re.compile(r"(\*\*|__|\*|_|~~)")
+HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
 HTML_TAG = re.compile(r"<[^>]{1,80}>")
 EMOJI = re.compile(
     "[\U0001F300-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF\uFE0F\u200D]"
@@ -45,6 +46,7 @@ def spoken_plain(text: str, max_chars: int) -> str:
     text = LINK.sub(r"\1", text)
     text = BARE_URL.sub("the link in the text", text)
     text = INLINE_CODE.sub(r"\1", text)
+    text = HTML_COMMENT.sub("", text)
     text = HTML_TAG.sub("", text)
 
     out: list[str] = []
