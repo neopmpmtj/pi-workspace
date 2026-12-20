@@ -461,7 +461,11 @@ def call_deepseek(image_paths, env, model=PRIMARY_MODEL, timeout=240, prompt=Non
         return {"error": "deepseek: " + json.dumps(d["error"])[:200]}
     raw = (d.get("choices") or [{}])[0].get("message", {}).get("content") or ""
     if not raw.strip():
-        # deepseek-flash is a reasoning model: a small budget can be consumed entirely by thinking
+        # deepseek-flash is a reasoning model: a small budget can be consumed entirely by thinking.
+        # Long receipts need more room; retry once with a doubled budget before giving up.
+        if max_tokens < 32000:
+            return call_deepseek(image_paths, env, model=model, timeout=timeout, prompt=prompt,
+                                 max_tokens=32000)
         return {"error": "deepseek returned empty content (reasoning consumed the budget)"}
     try:
         return {"parsed": json.loads(strip_fences(raw)), "usage": d.get("usage"),
@@ -522,6 +526,17 @@ def reconcile(parsed):
     payable = parsed.get("total_payable")
     if payable is None:
         return False, "no total_payable in the extraction"
+    lines = parsed.get("line_items") or []
+    bad = []
+    for i, line in enumerate(lines, 1):
+        try:
+            v = float(line.get("total"))
+        except (TypeError, ValueError):
+            v = None
+        if v is None or v <= 0:
+            bad.append(i)
+    if bad:
+        return False, "non-positive line total at line(s) %s" % ",".join(str(i) for i in bad)
     s = line_sum(parsed)
     return abs(s - float(payable)) <= TOLERANCE, "lines %.2f vs payable %.2f" % (s, float(payable))
 
@@ -1242,9 +1257,16 @@ def cmd_scan(args):
                 images = rasterise(pdf_path)
                 primary = call_deepseek(images, env)
                 if primary.get("error"):
-                    report["errors"].append({"message": mid, "stage": "primary",
-                                             "error": primary["error"]})
-                    continue
+                    # DeepSeek's reasoning budget can still be exhausted on a long receipt; fall back
+                    # to the other model reading the original PDF rather than retrying this mail forever.
+                    fallback = call_openai_pdf(pdf_path, env)
+                    if fallback.get("error"):
+                        report["errors"].append({"message": mid, "stage": "primary",
+                                                 "error": primary["error"] + "; openai fallback: " + fallback["error"]})
+                        continue
+                    logline({"event": "primary_fallback_openai", "message": mid,
+                             "error": primary["error"]})
+                    primary = fallback
                 parsed = primary["parsed"]
                 if parsed.get("error"):
                     report["skipped"].append({"message": mid, "reason": parsed["error"]})
