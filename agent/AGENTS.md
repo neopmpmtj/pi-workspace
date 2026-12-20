@@ -182,6 +182,22 @@ ahead, else tomorrow — or tomorrow 06:00 when no time was stated. "I bought th
 - Commands: `/reminders [--all]`, `/reminder-done <id>`, `/reminder-undo`, `/calendar-undo`,
   `/jev-wrong <label>` (files the last message into the classifier's test set).
 
+## Money and the Financials Sheet
+
+Anything about the operator's own money — spending, a purchase, a bill, a payment received, a
+question about totals, balances or a merchant — goes to the `financials` sibling, in the same turn:
+
+```bash
+cd ~/.pi/agent-financials/financials && pi-financials -p "<the user's words>"
+```
+
+- Never write the Financials Sheet from this home and never call `gog` on it directly; the sibling's
+  `bin/fin` wrapper is the only route.
+- A photographed or scanned receipt: hand the sibling the image's local path and say to record it;
+  its `bin/invoices photo` is the only route (never read the image and type the numbers in yourself).
+- Only a result with `"verified": true` (or a record id from the tool output) counts as recorded; report
+  the record id, the totals, or the refusal.
+
 ## Day snippets: the journal
 
 Pedro sends one-line updates through his day — "arrived at work", "lunch", "leaving",

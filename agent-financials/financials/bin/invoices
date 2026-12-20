@@ -1,0 +1,1446 @@
+#!/usr/bin/env python3
+"""invoices - invoice intake for the Financials Sheet.
+
+Takes an invoice or receipt in from either channel: PDF attachments found in Gmail, or a local
+photograph or scan. Reads it with a vision model and records the line items into the Financials Sheet
+through `fin`. Replaces the invoice parser in the retired voice-diary app, whose extraction prompt is
+ported here; its Gmail half is not.
+
+    invoices scan [--since YYYY-MM-DD] [--max N] [--message ID] [--dry-run]
+    invoices senders
+    invoices allow <address>
+    invoices block <address>
+    invoices hold
+    invoices extract <file.pdf>        # local file, no Gmail - for testing the reader
+    invoices photo <image...> [--dry-run]   # a photograph or scan; no Gmail, no timer
+
+State:  <home>/state/invoices.json   (home = ~/.pi/agent-financials/financials)
+Log:    <home>/logs/invoices.jsonl
+Plan:   <home>/docs/enhancements/invoice-intake-pipeline.md
+        <home>/docs/enhancements/photographed-receipt-intake.md
+
+Safety model
+- **Nothing is deleted.** Blocking a sender writes a row; held messages stay held.
+- **Nothing is recorded unverified.** The sum of the extracted line items must equal the invoice's
+  own printed total. On a mismatch a SECOND, different model reads the same document; if that does not
+  resolve it, nothing is recorded and the operator is asked.
+- Rows go to the Sheet only through `fin`, which verifies every write by reading it back.
+- Gmail is read-only except for the label and the archive, which are the two intended effects.
+- **A purchase is never counted twice.** An image that is not a purchase document records nothing.
+  A purchase already in the Sheet is not inserted again, and when an emailed invoice meets an earlier
+  photograph the photograph's row is HIDDEN with a reason, never deleted.
+"""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import struct
+import subprocess
+import sys
+import zlib
+from datetime import datetime, timedelta, timezone
+
+HOME = os.path.expanduser("~")
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # sibling home
+STORE = os.path.join(BASE, "store.json")
+ENVFILE = os.path.join(HOME, ".pi/agent-financials/.env")
+STATE = os.path.join(BASE, "state/invoices.json")
+WORK = os.path.join(BASE, "tmp")
+LOGDIR = os.path.join(BASE, "logs")
+LOG = os.path.join(LOGDIR, "invoices.jsonl")
+FIN = os.path.join(BASE, "bin/fin")
+REMIND = os.path.join(BASE, "bin/notify")
+
+LABEL = "Financials/Invoices"
+TRIGGER = "(subject:invoice OR subject:fatura OR subject:factura OR subject:recibo)"
+
+PRIMARY_MODEL = "deepseek-flash"          # vision, verified live 2026-10-15
+SECOND_PROVIDER = "openai"                 # D11 - named in config, not hardcoded in logic
+SECOND_MODEL = "gpt-4o"
+TOLERANCE = 0.02                           # EUR; PT shelf prices are VAT-inclusive, totals exact
+MATCH_TOLERANCE = 0.02                     # D8; one purchase never differs by more than this
+MATCH_WINDOW_DAYS = 7                      # D8; the two documents' dates must be this close
+QUALITY_WORK = 640                         # long side of the grayscale frame the focus is measured on
+QUALITY_MIN_SHARPNESS = 100                # measured 2026-10-15 (see image_quality)
+QUALITY_MIN_SIDE = 300                     # a smaller original cannot be read reliably
+PHOTO_REF_PREFIX = "photo:"                # the channel marker, so no `source` value is needed
+FILES = os.path.join(BASE, "files")   # D4; evidence, named by content hash
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+
+PROMPT = """You are an invoice and retail receipt data extraction assistant.
+
+Extract all structured data from the attached invoice/receipt image(s) and return it as a single JSON object.
+
+Schema (exactly these keys, nothing else):
+{
+  "vendor_name": "string",
+  "invoice_number": "string or null",
+  "invoice_date": "YYYY-MM-DD or null",
+  "currency": "string, ISO 4217, e.g. EUR",
+  "line_items": [
+    {"description": "string", "quantity": "number or null", "unit_price": "number or null",
+     "discount": "number, 0 if none", "total": "number"}
+  ],
+  "total_payable": "number",
+  "total_gross": "number or null",
+  "total_discount": "number or null",
+  "total_paid": "number or null"
+}
+
+Rules:
+1. Respond ONLY with valid JSON. No markdown fences, no explanation, no extra text.
+2. Use null for any field not present in the document. Never invent a value.
+3. Dates must be YYYY-MM-DD. Currency must be a 3-letter ISO 4217 code.
+4. All monetary values must be JSON numbers, not strings.
+5. total_payable is the final amount actually payable. If a label such as 'TOTAL A PAGAR',
+   'Amount Due' or 'Total Due' is printed, use that value. This is the most important field.
+6. total_gross is the total before invoice-level discounts, only if printed.
+7. total_discount is the total savings/discounts, only if printed (e.g. 'TOTAL POUPANCA').
+8. total_paid is the amount actually paid, only if printed (e.g. 'TOTAL PAGO').
+9. line_items must contain ONLY real purchased articles that carry a charge.
+10. NEVER put any of these into line_items: a savings/discount summary line, a VAT/tax breakdown
+    line, a subtotal or total line, a payment/tender line, a loyalty or points line, a change line.
+11. Preserve EVERY printed article as its own entry. Never merge, combine or summarise lines, even
+    when several lines share a description. One printed article = one entry.
+12. If a line has no quantity or unit price printed (e.g. a fixed-price item), set quantity and
+    unit_price to null and keep the printed line total in "total".
+13. If a discount or savings line follows an article (e.g. 'Poupanca Imediata', 'Promo'), attach
+    that value to the preceding article's "discount" field, and keep "total" as the amount actually
+    charged for that article.
+14. The sum of every line_items "total" must equal total_payable. If your reading does not satisfy
+    this, re-read the document and correct it before answering.
+15. If the document is not an invoice or receipt, or holds no extractable data, return
+    {"error": "No invoice data found"}.
+16. If a field is uncertain, return null for it rather than guessing.
+18. Legibility. If a printed figure you need is not clearly legible -- out of focus, blurred by
+    movement, shadowed, creased, over-exposed, faint thermal print, or cut off by the edge of the
+    image -- do NOT complete it from context, arithmetic or expectation. Return null for that field.
+    If the unreadable figure is total_payable or any line item's "total", return
+    {"error": "Unreadable: <what and where>"} instead of figures. THIS RULE OVERRIDES RULE 14: a
+    document you cannot read is not a document to "correct", and making the lines sum by choosing a
+    number you cannot see is the one thing worse than recording nothing.
+17. Many real documents are charge summaries, not article lists: a utility bill, a subscription, a
+    service or telecoms invoice. When the document prints no per-article lines, use its own charge
+    breakdown as line_items -- one entry per printed charge (for example 'Electricity' and 'Taxes
+    and charges' on an electricity bill). Attach a discount or credit line to the charge it belongs
+    to via "discount", and keep "total" as the amount ACTUALLY CHARGED for that charge, so the
+    lines still sum to total_payable. NEVER return an empty line_items list while total_payable is
+    present: the lines are what must sum to it.
+
+Return only the JSON object."""
+
+
+# --------------------------------------------------------------------- plumbing
+
+def die(msg, code=2):
+    print(json.dumps({"ok": False, "error": msg}), file=sys.stderr)
+    sys.exit(code)
+
+
+def short_hash(text):
+    """Gmail ids are far too long for a filename; a short digest is stable and safe."""
+    return hashlib.sha1(str(text).encode("utf-8")).hexdigest()[:16]
+
+
+def now_iso():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def today():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def logline(record):
+    os.makedirs(LOGDIR, exist_ok=True)
+    record.setdefault("ts", now_iso())
+    with open(LOG, "a") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def load_env():
+    env = {}
+    if os.path.exists(ENVFILE):
+        for line in open(ENVFILE):
+            line = line.strip()
+            if "=" in line and not line.startswith("#"):
+                k, v = line.split("=", 1)
+                env[k] = v.strip().strip('"').strip("'")
+    return env
+
+
+def load_state():
+    if os.path.exists(STATE):
+        with open(STATE) as fh:
+            return json.load(fh)
+    return {"since": today(), "held": {}, "asked": {}, "processed": {}}
+
+
+def already_seen(state, mid, filename):
+    """True when this message's file was already recorded.
+
+    Keyed on message + FILENAME, never on the attachment id: Gmail hands out a different id on every
+    fetch for the same attachment (verified 2026-10-15 -- three fetches, three different 404-char
+    tokens, identical filename and size), so an id-keyed dedup would re-record the same invoice
+    forever. The content hash in the stored entry is the stable identity.
+    """
+    return bool((state.get("processed", {}).get(mid) or {}).get(filename))
+
+
+def mark_seen(state, mid, filename, sha, record_id):
+    state.setdefault("processed", {}).setdefault(mid, {})[filename] = {
+        "sha": sha, "at": now_iso(), "record": record_id}
+    save_state(state)
+
+
+def save_state(state):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    tmp = STATE + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(state, fh, indent=2, ensure_ascii=False, sort_keys=True)
+        fh.write("\n")
+    os.replace(tmp, STATE)
+
+
+def run(cmd, timeout=180, check=True, text=True):
+    p = subprocess.run(cmd, capture_output=True, text=text, timeout=timeout)
+    if check and p.returncode != 0:
+        die("%s failed: %s" % (" ".join(cmd[:3]), (p.stderr or p.stdout or "")[:400]))
+    return p
+
+
+def preflight():
+    """Fail with a sentence a human can act on, not a FileNotFoundError traceback.
+
+    Under systemd --user there is no login-shell PATH, so `gog` is the usual casualty.
+    """
+    import shutil
+    missing = [t for t in ("gog", "curl") if not shutil.which(t)]
+    if missing:
+        die("cannot find %s on PATH (%s). If this is running from systemd, the unit needs an "
+            "Environment=PATH=... line including /home/pmpmt/.pi/agent/bin."
+            % (", ".join(missing), os.environ.get("PATH", "")[:200]))
+    if not os.path.exists(FIN):
+        die("the fin wrapper is missing at %s" % FIN)
+    if not os.environ.get("GOG_KEYRING_PASSWORD"):
+        die("GOG_KEYRING_PASSWORD is not set, so gog cannot unlock its keyring. Under systemd "
+            "there is no TTY to prompt with. It lives in %s and this script loads that file "
+            "itself, so this means the file is missing or unreadable." % ENVFILE)
+    try:
+        import pypdfium2  # noqa: F401
+    except ImportError:
+        die("pypdfium2 is not importable by this interpreter (%s). Install it with: "
+            "python3 -m pip install --break-system-packages pypdfium2" % sys.executable)
+
+
+def gog(args, parse=True, readonly=False):
+    account = json.load(open(STORE))["account"]
+    cmd = ["gog"] + args + ["-a", account, "-j"] + (["--readonly"] if readonly else [])
+    p = run(cmd)
+    if not parse:
+        return p.stdout
+    return json.loads(p.stdout) if p.stdout.strip() else {}
+
+
+def sender_address(raw):
+    m = re.search(r"<([^>]+)>", raw or "")
+    return (m.group(1) if m else (raw or "")).strip().lower()
+
+
+# --------------------------------------------------------------------- sender lists
+
+def sender_lists():
+    """Read the three lists out of the `parameters` tab."""
+    p = run([FIN, "read", "parameters"], check=False)
+    rows = json.loads(p.stdout)["rows"] if p.stdout.strip() else []
+    lists = {"sender_allow": [], "sender_block": [], "sender_pending": []}
+    for r in rows:
+        key = (r.get("key") or "").strip().lower()
+        if key in lists and (r.get("value") or "").strip():
+            lists[key].append({"address": r["value"].strip(), "notes": r.get("notes") or "",
+                               "row": r.get("id") or ""})
+    return lists
+
+
+def sender_verdict(address, lists):
+    a = address.lower()
+    if any(x["address"].lower() == a for x in lists["sender_block"]):
+        return "blocked"
+    if any(x["address"].lower() == a for x in lists["sender_allow"]):
+        return "allowed"
+    return "unknown"
+
+
+def add_parameter(key, value, notes=""):
+    """Append one parameters row straight through gog (fin has no parameters verb)."""
+    sid = json.load(open(STORE))["spreadsheet_id"]
+    account = json.load(open(STORE))["account"]
+    got = gog(["sheets", "get", sid, "parameters!A1:C1000"], readonly=True)
+    values = got.get("values") or []
+    row = len(values) + 1
+    payload = [{"range": "parameters!A%d" % row, "values": [[key, value, notes]]}]
+    run(["gog", "sheets", "batch-update", sid, "--input", "USER_ENTERED",
+         "--data-json", json.dumps(payload), "-a", account, "-j"])
+    logline({"event": "parameter_added", "key": key, "value": value})
+    return row
+
+
+def mark_sender(address, to_key, from_key="sender_pending"):
+    """Move a sender between lists by rewriting the row in place (never deleting it)."""
+    sid = json.load(open(STORE))["spreadsheet_id"]
+    account = json.load(open(STORE))["account"]
+    got = gog(["sheets", "get", sid, "parameters!A1:C1000"], readonly=True)
+    values = got.get("values") or []
+    for idx, row in enumerate(values[1:], start=2):
+        key = (row[0] if len(row) > 0 else "").strip().lower()
+        val = (row[1] if len(row) > 1 else "").strip()
+        if key == from_key and val.lower() == address.lower():
+            payload = [{"range": "parameters!A%d" % idx, "values": [[to_key, val, now_iso()]]}]
+            run(["gog", "sheets", "batch-update", sid, "--input", "USER_ENTERED",
+                 "--data-json", json.dumps(payload), "-a", account, "-j"])
+            logline({"event": "sender_decided", "address": val, "to": to_key})
+            return idx
+    return None
+
+
+# --------------------------------------------------------------------- Gmail
+
+def search(since, max_results=25, message_id=None):
+    if message_id:
+        q = "rfc822msgid:%s" % message_id
+    else:
+        q = "%s has:attachment filename:pdf -label:%s after:%s" % (
+            TRIGGER, LABEL.replace("/", "-"), since.replace("-", "/"))
+    out = gog(["gmail", "messages", "search", q, "--max", str(max_results)], readonly=True)
+    return out.get("messages") or []
+
+
+def message_detail(mid):
+    return gog(["gmail", "get", mid], readonly=True)
+
+
+def download_attachment(mid, attachment_id, filename):
+    os.makedirs(WORK, exist_ok=True)
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", filename or "invoice.pdf")
+    path = os.path.join(WORK, mid + "-" + safe)
+    account = json.load(open(STORE))["account"]
+    run(["gog", "gmail", "attachment", mid, attachment_id, "--out", path, "-a", account, "-j"])
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        die("attachment %s of message %s did not download" % (attachment_id, mid))
+    return path
+
+
+def ensure_label():
+    """gog refuses to apply a label that does not exist, so create it once on first use."""
+    account = json.load(open(STORE))["account"]
+    out = gog(["gmail", "labels", "list"], readonly=True)
+    labels = out.get("labels") if isinstance(out, dict) else out
+    names = set()
+    for l in (labels or []):
+        n = l.get("name") if isinstance(l, dict) else l
+        if n:
+            names.add(str(n))
+    if LABEL in names:
+        return False
+    run(["gog", "gmail", "labels", "create", LABEL, "-a", account, "-j"])
+    logline({"event": "label_created", "label": LABEL})
+    return True
+
+
+def label_and_archive(mid):
+    """Best effort, and never allowed to lose the dedup key: the caller saves state first."""
+    account = json.load(open(STORE))["account"]
+    try:
+        # INBOX and UNREAD MUST be one comma-separated value. gog's --remove is NOT repeatable:
+        # given twice, only the LAST value is sent. `--remove INBOX --remove UNREAD` therefore sent
+        # INBOX never -- the label was applied, this call exited 0, and the message stayed in the
+        # inbox while the log claimed it had been archived (diagnosed 2026-10-15).
+        run(["gog", "gmail", "messages", "modify", mid, "--add", LABEL,
+             "--remove", "INBOX,UNREAD", "-a", account, "-j"])
+        logline({"event": "labelled_archived", "message": mid, "label": LABEL})
+        return True
+    except SystemExit:
+        # a label/archive failure must not abort the scan or discard what was already recorded
+        logline({"event": "label_failed", "message": mid, "label": LABEL})
+        return False
+
+
+def archive_leftovers():
+    """Archive processed mail still sitting in the inbox.
+
+    The main search excludes `-label:Financials/Invoices`, so a message that was labelled but NOT
+    archived became invisible to every later run -- which is exactly what the non-repeatable
+    `--remove` bug produced. This pass is what makes "processed mail does not stay in the inbox"
+    true, and it repairs anything that slipped through.
+    """
+    out = gog(["gmail", "messages", "search", "label:%s in:inbox" % LABEL,
+               "--max", "50"], readonly=True)
+    repaired = []
+    for m in (out.get("messages") or []):
+        mid = m.get("id")
+        if mid and label_and_archive(mid):
+            repaired.append(mid)
+    return repaired
+
+
+# --------------------------------------------------------------------- reading
+
+def bitmap_to_png(bmp):
+    """PNG bytes straight from a pdfium bitmap - avoids a Pillow dependency."""
+    w, h, stride, n = bmp.width, bmp.height, bmp.stride, bmp.n_channels
+    buf = bytes(bmp.buffer)
+    rows = []
+    for y in range(h):
+        px = buf[y * stride:y * stride + w * n]
+        if n == 3:                      # BGR -> RGB
+            rgb = bytearray(w * 3)
+            rgb[0::3], rgb[1::3], rgb[2::3] = px[2::3], px[1::3], px[0::3]
+            px = bytes(rgb)
+        elif n == 4:                    # BGRA -> RGB
+            rgb = bytearray(w * 3)
+            rgb[0::3], rgb[1::3], rgb[2::3] = px[2::4], px[1::4], px[0::4]
+            px = bytes(rgb)
+        rows.append(b"\x00" + px)
+    raw = b"".join(rows)
+
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff))
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 6))
+            + chunk(b"IEND", b""))
+
+
+def rasterise(pdf_path, scale=2):
+    import pypdfium2 as pdfium
+    doc = pdfium.PdfDocument(pdf_path)
+    pages = []
+    for i, page in enumerate(doc):
+        png = bitmap_to_png(page.render(scale=scale))
+        p = "%s.p%d.png" % (pdf_path, i + 1)
+        open(p, "wb").write(png)
+        pages.append(p)
+    if not pages:
+        die("PDF %s has no pages" % pdf_path)
+    return pages
+
+
+def strip_fences(text):
+    t = (text or "").strip()
+    t = re.sub(r"^```(?:json)?\s*", "", t)
+    t = re.sub(r"\s*```$", "", t)
+    return t.strip()
+
+
+def call_deepseek(image_paths, env, model=PRIMARY_MODEL, timeout=240, prompt=None, max_tokens=8000):
+    text = prompt or PROMPT
+    content = [{"type": "text", "text": text}]
+    for p in image_paths:
+        b64 = base64.b64encode(open(p, "rb").read()).decode()
+        content.append({"type": "image_url",
+                        "image_url": {"url": "data:%s;base64," % image_mime(p) + b64}})
+    body = {"model": model, "max_tokens": max_tokens,
+            "messages": [{"role": "user", "content": content}]}
+    key = env.get("DEEPSEEK_API_KEY")
+    if not key:
+        return {"error": "DEEPSEEK_API_KEY not set"}
+    # The base64 images blow past the argv limit, so the body goes through a file, not --data '...'
+    body_path = os.path.join(WORK, short_hash("ds" + "".join(image_paths) + str(max_tokens)
+                                              + text[:80]) + ".req.json")
+    os.makedirs(WORK, exist_ok=True)
+    with open(body_path, "w") as fh:
+        json.dump(body, fh)
+    out = run(["curl", "-sS", "--max-time", str(timeout), "https://api.deepseek.com/chat/completions",
+               "-H", "Authorization: Bearer " + key, "-H", "Content-Type: application/json",
+               "--data", "@" + body_path])
+    d = json.loads(out.stdout)
+    if d.get("error"):
+        return {"error": "deepseek: " + json.dumps(d["error"])[:200]}
+    raw = (d.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+    if not raw.strip():
+        # deepseek-flash is a reasoning model: a small budget can be consumed entirely by thinking
+        return {"error": "deepseek returned empty content (reasoning consumed the budget)"}
+    try:
+        return {"parsed": json.loads(strip_fences(raw)), "usage": d.get("usage"),
+                "model": model}
+    except json.JSONDecodeError as exc:
+        return {"error": "unparseable JSON from deepseek: %s" % exc, "raw": raw[:300]}
+
+
+def call_openai_pdf(pdf_path, env, key_name="OPENAI_API_KEY"):
+    """Second opinion. Sends the ORIGINAL PDF, not the rasterised images - a different model reading
+    a different rendering is a stronger check than the same pixels twice."""
+    key = env.get(key_name) or env.get("AI_OPENAI_API_KEY")
+    if not key:
+        return {"error": "no OpenAI key available"}
+    b64 = base64.b64encode(open(pdf_path, "rb").read()).decode()
+    body = {
+        "model": SECOND_MODEL,
+        "max_output_tokens": 8000,
+        "input": [{"role": "user", "content": [
+            {"type": "input_file", "filename": os.path.basename(pdf_path),
+             "file_data": "data:application/pdf;base64," + b64},
+            {"type": "input_text", "text": PROMPT}]}],
+    }
+    os.makedirs(WORK, exist_ok=True)
+    body_path = os.path.join(WORK, short_hash("oa" + pdf_path) + ".req.json")
+    with open(body_path, "w") as fh:
+        json.dump(body, fh)
+    out = run(["curl", "-sS", "--max-time", "240", "https://api.openai.com/v1/responses",
+               "-H", "Authorization: Bearer " + key, "-H", "Content-Type: application/json",
+               "--data", "@" + body_path], check=False)
+    try:
+        d = json.loads(out.stdout)
+    except json.JSONDecodeError:
+        return {"error": "openai: unreadable response"}
+    if d.get("error"):
+        e = d["error"]
+        return {"error": "openai: %s" % (e.get("message") or json.dumps(e))[:200]}
+    text = ""
+    for item in d.get("output", []):
+        for c in item.get("content", []) or []:
+            if c.get("type") in ("output_text", "text"):
+                text += c.get("text") or ""
+    if not text.strip():
+        return {"error": "openai returned no text"}
+    try:
+        return {"parsed": json.loads(strip_fences(text)), "model": SECOND_MODEL}
+    except json.JSONDecodeError as exc:
+        return {"error": "unparseable JSON from openai: %s" % exc}
+
+
+# --------------------------------------------------------------------- reconcile
+
+def line_sum(parsed):
+    return round(sum(float(i.get("total") or 0) for i in (parsed.get("line_items") or [])), 2)
+
+
+def reconcile(parsed):
+    payable = parsed.get("total_payable")
+    if payable is None:
+        return False, "no total_payable in the extraction"
+    s = line_sum(parsed)
+    return abs(s - float(payable)) <= TOLERANCE, "lines %.2f vs payable %.2f" % (s, float(payable))
+
+
+def arbitrate(primary, second):
+    """Decide what is safe to record. Returns (action, parsed, note)."""
+    ok, why = reconcile(primary)
+    if ok:
+        return "record", primary, "self-consistent: " + why
+    if second.get("error"):
+        return "ask", None, "lines do not reconcile (%s) and the second opinion failed: %s" % (
+            why, second["error"])
+    sp = second["parsed"]
+    s_ok, s_why = reconcile(sp)
+    same_total = (sp.get("total_payable") is not None
+                  and abs(float(sp["total_payable"]) - float(primary.get("total_payable") or 0)) <= TOLERANCE)
+    if s_ok and same_total:
+        return "record", sp, "second opinion is self-consistent and agrees on the total (%s)" % s_why
+    if same_total:
+        return "total_only", sp, "both readings agree on the total but neither reconciles (%s)" % why
+    return "ask", None, ("the two readings disagree on the total: %.2f vs %s"
+                         % (float(primary.get("total_payable") or 0), sp.get("total_payable")))
+
+
+# --------------------------------------------------------------------- recording
+
+def record_invoice(parsed, vendor, source_ref, filename, date_fallback, dry=False, force=False):
+    """Write one financial_records row + one financial_items row per invoice line, through `fin`."""
+    lines = parsed.get("line_items") or []
+    if not lines:
+        return {"ok": False, "error": "no line items to record"}
+    currency = (parsed.get("currency") or "EUR")[:3].upper()
+    date = parsed.get("invoice_date") or date_fallback
+    first, rest = lines[0], lines[1:]
+    cmd = [FIN, "record", "--type", "expense", "--amount", str(first.get("total") or 0),
+           "--currency", currency, "--date", str(date), "--source-ref", source_ref,
+           "--source-file", filename, "--name", vendor, "--merchant", vendor,
+           "--description", str(first.get("description") or "")[:300],
+           "--source", "receipt"]
+    if first.get("quantity") is not None:
+        cmd += ["--quantity", str(first["quantity"])]
+    if first.get("unit_price") is not None:
+        cmd += ["--unit-price", str(first["unit_price"])]
+    if first.get("discount"):
+        cmd += ["--discount", str(first["discount"])]
+    extra_path = None
+    if rest:
+        extra_path = os.path.join(WORK, short_hash(source_ref) + ".items.json")
+        os.makedirs(WORK, exist_ok=True)
+        with open(extra_path, "w") as fh:
+            # `fin` takes ITEM_COL names, not semantic names: the line's printed total is `amount`.
+            json.dump([{"description": str(l.get("description") or "")[:300],
+                        "quantity": l.get("quantity"), "unit_price": l.get("unit_price"),
+                        "discount": l.get("discount") or 0, "amount": l.get("total") or 0}
+                       for l in rest], fh)
+        cmd += ["--extra-items", extra_path]
+    if dry:
+        cmd.append("--dry-run")
+    if force:
+        cmd.append("--force")
+    p = run(cmd, check=False)
+    try:
+        out = json.loads(p.stdout)
+    except json.JSONDecodeError:
+        return {"ok": False, "error": (p.stdout or p.stderr)[:300]}
+    if dry and extra_path and os.path.exists(extra_path):
+        os.remove(extra_path)
+    return out
+
+
+# --------------------------------------------------------------------- notify
+
+def notify(text):
+    if os.path.exists(REMIND):
+        run([REMIND, text], check=False)
+        logline({"event": "notified", "text": text[:200]})
+        return True
+    return False
+
+
+def ask_about(address, state, force=False):
+    """Ask once on first sight, then once a day. Never more than once an hour."""
+    last = state["asked"].get(address)
+    if last and not force:
+        try:
+            when = datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        except ValueError:
+            when = None
+        if when and (datetime.now(timezone.utc) - when) < timedelta(hours=23):
+            return False
+    state["asked"][address] = now_iso()
+    return True
+
+
+# ------------------------------------------------------- evidence, identity, duplicate rule
+
+def as_bool(v):
+    return str(v).strip().upper() == "TRUE"
+
+
+def image_mime(path):
+    """The vision APIs want the real media type; before the photo route only PNG ever existed."""
+    with open(path, "rb") as fh:
+        head = fh.read(12)
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"\x89PNG"):
+        return "image/png"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return "image/png"
+
+
+def fold_name(name):
+    """Merchant comparison fold: case, accents, punctuation and spacing are noise."""
+    import unicodedata
+    s = unicodedata.normalize("NFKD", str(name or "")).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "", s.lower())
+
+
+def names_match(a, b):
+    """Do two spellings denote the same merchant?
+
+    Exact fold first, then containment with a 4-character floor. Not cosmetic: two runs over the SAME
+    photograph returned 'Worten' and 'Worten Vila Real', and an exact comparison matched on one run and
+    missed on the next (verified 2026-10-15). `fin` treats a known name carrying extra words as the
+    same merchant ('Galp Vila Real' for 'Galp'), and this mirrors that rule for reads.
+    """
+    fa, fb = fold_name(a), fold_name(b)
+    if not fa or not fb:
+        return False
+    if fa == fb:
+        return True
+    short, long_ = sorted((fa, fb), key=len)
+    return len(short) >= 4 and short in long_
+
+
+def image_quality(path):
+    """Focus and size of an image, measured BEFORE any model call.
+
+    Variance of the 4-neighbour Laplacian on a fixed 640px grayscale frame, plus a floor on the short
+    side. Calibrated 2026-10-15 against the operator's own receipts, not guessed:
+
+        Worten receipt        3199.9     (sharp, read correctly)
+        Iberdrola invoice     1292.5     (sharp, read correctly)
+        Worten + gblur sigma2  325.7     (slightly soft, still readable)
+        Worten + gblur sigma5   22.7     (unreadable)
+        Worten + gblur sigma9    5.3     (unreadable)
+        Worten at 1/8 scale     10.0     (unreadable)
+
+    So 100 sits ~3x below the softest readable image and ~4x above the strongest unreadable one. It
+    measures FOCUS, not legibility: a razor-sharp photograph of a faded thermal receipt still passes,
+    and a photograph with a busy background scores high on the background's texture. It is a cheap
+    first filter, and rule 18 is the semantic one. If the measurement itself fails, this returns ok.
+    """
+    q = {"path": os.path.basename(path), "ok": True, "reasons": [], "measured": False}
+    p = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "stream=width,height", "-of", "csv=p=0", path], check=False)
+    try:
+        w, h = (int(x) for x in p.stdout.strip().split(",")[:2])
+    except (ValueError, TypeError):
+        q["ok"] = False
+        q["reasons"].append("dimensions unreadable")
+        return q
+    q["width"], q["height"] = w, h
+    if min(w, h) < QUALITY_MIN_SIDE:
+        q["ok"] = False
+        q["reasons"].append("only %d px on the short side, need %d" % (min(w, h), QUALITY_MIN_SIDE))
+    if w >= h:
+        nw, nh = QUALITY_WORK, max(2, round(h * QUALITY_WORK / w))
+    else:
+        nh, nw = QUALITY_WORK, max(2, round(w * QUALITY_WORK / h))
+    frame = run(["ffmpeg", "-v", "error", "-i", path, "-vf",
+                 "scale=%d:%d,format=gray" % (nw, nh), "-f", "rawvideo", "-"],
+                check=False, text=False)
+    px = frame.stdout or b""
+    q["frame"] = "%dx%d" % (nw, nh)
+    if len(px) != nw * nh:
+        return q                      # cannot measure: never block a document on our own failure
+    q["measured"] = True
+    q["mean_brightness"] = round(sum(px) / len(px), 1)
+    vals = [px[(y * nw) + x - 1] + px[(y * nw) + x + 1] + px[(y * nw) + x - nw] + px[(y * nw) + x + nw]
+            - 4 * px[(y * nw) + x] for y in range(1, nh - 1) for x in range(1, nw - 1)]
+    mean = sum(vals) / len(vals)
+    var = sum((v - mean) ** 2 for v in vals) / len(vals)
+    q["sharpness"] = round(var, 1)
+    if var < QUALITY_MIN_SHARPNESS:
+        q["ok"] = False
+        q["reasons"].append("out of focus (sharpness %.0f, need %.0f)"
+                            % (var, QUALITY_MIN_SHARPNESS))
+    return q
+
+
+def photo_prompt():
+    """The shared prompt plus the rules that only apply to a photograph of paper.
+
+    The email route's prompt is untouched: these rules are about a physical document in a room, and a
+    rasterised PDF never needs them.
+    """
+    extra = ("The attached image(s) are PHOTOGRAPHS OR SCANS OF A PHYSICAL DOCUMENT.\n"
+             "19. Read what is printed on the document only. Ignore the background, the table or\n"
+             "    surface it lies on, hands, shadows and everything not part of the document.\n"
+             "20. If there is more than one image and they show the SAME document in overlapping\n"
+             "    shots, treat them as ONE document: find the band the two shots share and merge\n"
+             "    the content into a single continuous list. An article printed in both shots must\n"
+             "    appear ONCE. Never invent a line to bridge a gap.\n"
+             "21. A store credit or coupon that is ISSUED (e.g. 'acumula em talao', 'cupao\n"
+             "    emitido') is NOT a discount and is NOT a line item.\n"
+             "22. A simplified receipt's printed total already includes VAT: it is still\n"
+             "    total_payable.\n"
+             "23. A Portuguese document prints dates as DD/MM/YYYY (or DD-MM-YYYY). 06/10/2026\n"
+             "    means 6 October 2026, never 10 June. Read the date that way unless the\n"
+             "    document itself makes another order explicit.\n")
+    tail = "Return only the JSON object."
+    # rule 18 is shared; the photograph-only rules 19-23 are grafted in front of the closing line
+    return PROMPT.replace(tail, extra + "\n" + tail) if tail in PROMPT else PROMPT + extra
+
+
+def call_openai_images(image_paths, env, key_name="OPENAI_API_KEY"):
+    """Second opinion for a photograph: there is no PDF to send, so both models read the same pixels.
+
+    Weaker than the email route's check, which sends a different rendering of the same document, and
+    stated here rather than glossed over.
+    """
+    key = env.get(key_name) or env.get("AI_OPENAI_API_KEY")
+    if not key:
+        return {"error": "no OpenAI key available"}
+    content = [{"type": "input_text", "text": photo_prompt()}]
+    for p in image_paths:
+        b64 = base64.b64encode(open(p, "rb").read()).decode()
+        content.append({"type": "input_image",
+                        "image_url": "data:%s;base64,%s" % (image_mime(p), b64)})
+    body = {"model": SECOND_MODEL, "max_output_tokens": 8000,
+            "input": [{"role": "user", "content": content}]}
+    os.makedirs(WORK, exist_ok=True)
+    body_path = os.path.join(WORK, short_hash("oai" + "".join(image_paths)) + ".req.json")
+    with open(body_path, "w") as fh:
+        json.dump(body, fh)
+    out = run(["curl", "-sS", "--max-time", "240", "https://api.openai.com/v1/responses",
+               "-H", "Authorization: Bearer " + key, "-H", "Content-Type: application/json",
+               "--data", "@" + body_path], check=False)
+    try:
+        d = json.loads(out.stdout)
+    except json.JSONDecodeError:
+        return {"error": "openai: unreadable response"}
+    if d.get("error"):
+        e = d["error"]
+        return {"error": "openai: %s" % (e.get("message") or json.dumps(e))[:200]}
+    text = ""
+    for item in d.get("output", []):
+        for c in item.get("content", []) or []:
+            if c.get("type") in ("output_text", "text"):
+                text += c.get("text") or ""
+    if not text.strip():
+        return {"error": "openai returned no text"}
+    try:
+        return {"parsed": json.loads(strip_fences(text)), "model": SECOND_MODEL}
+    except json.JSONDecodeError as exc:
+        return {"error": "unparseable JSON from openai: %s" % exc}
+
+
+CLASSIFY_PROMPT = """You are shown one image. Answer ONE question: does it show a PURCHASE DOCUMENT
+\u2014 a shop receipt, a simplified invoice, a supplier invoice, or a scan or photograph of one?
+
+Return ONLY this JSON, nothing else:
+{"document": "purchase" | "other", "kind": "receipt" | "invoice" | "other", "what": "a few words"}
+
+Rules:
+1. "purchase" means the image records money paid for goods or services.
+2. Anything else is "other": a person, a place, an object, a screenshot, a bank statement, a payslip,
+   an event ticket, a loyalty coupon that records no purchase, a blank or illegible page.
+3. If the image is too blurry, dark, cropped or small to judge, return "other" and say so in "what".
+4. Never answer "purchase" just because a number appears somewhere in the image.
+
+Return only the JSON object."""
+
+
+def classify_document(image_paths, env):
+    """Decide whether this is a purchase document at all, before reading anything out of it.
+
+    The budget is generous on purpose: `deepseek-flash` is a reasoning model, and 600 tokens were
+    consumed entirely by thinking, returning an empty answer (found on the first dry run).
+    """
+    out = call_deepseek(image_paths[:1], env, prompt=CLASSIFY_PROMPT, max_tokens=4000)
+    if out.get("error"):
+        return {"error": out["error"]}
+    p = out.get("parsed") or {}
+    if p.get("error"):
+        return {"error": str(p["error"])[:200]}
+    return {"document": str(p.get("document") or "").strip().lower(),
+            "kind": str(p.get("kind") or "").strip().lower(),
+            "what": str(p.get("what") or "")[:120]}
+
+
+def fin_rows(verb, limit=1000):
+    """Returns (rows, ok). `ok` False means the ledger could not be read at all -- which the photo
+    route must treat as "cannot prove this is new", never as "nothing is there"."""
+    p = run([FIN, "read", verb, "--limit", str(limit)], check=False)
+    if p.returncode != 0:
+        return [], False
+    try:
+        return json.loads(p.stdout).get("rows") or [], True
+    except (json.JSONDecodeError, AttributeError):
+        return [], False
+
+
+def live_ledger():
+    """Live items, their record rows, each record's total, and whether the read actually worked."""
+    raw_items, ok_items = fin_rows("items")
+    raw_records, ok_records = fin_rows("records")
+    items = [r for r in raw_items if not as_bool(r.get("is_deleted"))]
+    records = {r.get("id"): r for r in raw_records if not as_bool(r.get("is_deleted"))}
+    totals = {}
+    for it in items:
+        try:
+            rid = it.get("record_id")
+            totals[rid] = round(totals.get(rid, 0.0) + float(it.get("amount") or 0), 2)
+        except (TypeError, ValueError):
+            continue
+    return {"items": items, "records": records, "totals": totals,
+            "ok": bool(ok_items and ok_records)}
+
+
+def channel_of(source_ref):
+    """Which route put a row there. "document" covers both an emailed invoice and a row entered by
+    the agent by hand, because neither can be a photograph and only photographs are ever superseded."""
+    return "photo" if str(source_ref or "").startswith(PHOTO_REF_PREFIX) else "document"
+
+
+def find_purchase_match(vendor, total, date, ledger):
+    """D8: same canonical merchant AND the document total within EUR 0.02 AND the two documents'
+    dates within +/-7 days. The total is the sum of the record's live lines, not any single line, so a
+    shared line price cannot fake a match. Returns (match, why) or (None, None).
+    """
+    items, records, totals = ledger["items"], ledger["records"], ledger["totals"]
+    if total is None or not date:
+        return None, None
+    try:
+        want = float(total)
+        when = datetime.strptime(str(date)[:10], "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return None, None
+    for rid in sorted(totals, key=str):
+        if abs(totals[rid] - want) > MATCH_TOLERANCE:
+            continue
+        rows = [i for i in items if i.get("record_id") == rid]
+        if not any(names_match(vendor, i.get("merchant")) for i in rows):
+            continue
+        dates = [str(i.get("transaction_date") or "")[:10] for i in rows]
+        dates = [d for d in dates if d]
+        if not dates:
+            continue
+        try:
+            rdate = datetime.strptime(dates[0], "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if abs((rdate - when).days) > MATCH_WINDOW_DAYS:
+            continue
+        rec = records.get(rid) or {}
+        return ({"record": rid, "source_ref": str(rec.get("source_ref") or ""),
+                 "channel": channel_of(rec.get("source_ref")), "total": totals[rid],
+                 "date": dates[0], "merchant": vendor},
+                "same merchant, %.2f on %s" % (totals[rid], dates[0]))
+    return None, None
+
+
+def hide_record_with_reason(record_id, reason, dry=False):
+    """D3: the losing arrival is HIDDEN, never deleted. Items first, because the items are what the
+    totals are computed from; the record row follows."""
+    rows = [i for i in fin_rows("items")
+            if i.get("record_id") == record_id and not as_bool(i.get("is_deleted"))]
+    out = {"record": record_id, "hidden_items": [], "record_hidden": None, "errors": []}
+    if dry:
+        out["would_hide_items"] = [i.get("id") for i in rows]
+        return out
+    for it in rows:
+        p = run([FIN, "update", "items", str(it.get("id")), "is_deleted=TRUE",
+                 "--reason", reason], check=False)
+        if p.returncode == 0:
+            out["hidden_items"].append(it.get("id"))
+        else:
+            out["errors"].append((p.stderr or p.stdout or "")[:200])
+    p = run([FIN, "update", "records", str(record_id), "is_deleted=TRUE",
+             "--reason", reason], check=False)
+    out["record_hidden"] = p.returncode == 0
+    if p.returncode != 0:
+        out["errors"].append((p.stderr or p.stdout or "")[:200])
+    logline({"event": "record_superseded", "record": record_id, "reason": reason,
+             "hidden_items": out["hidden_items"], "record_hidden": out["record_hidden"]})
+    return out
+
+
+def store_evidence(image_paths, sha, dry=False):
+    """D4: the bytes outlive the chat. Named by content, so the same image is never copied twice and
+    the folder is found again from the source_ref alone."""
+    dest = os.path.join(FILES, sha)
+    if dry:
+        return dest, [os.path.join(dest, "original-%d%s" % (i, os.path.splitext(p)[1].lower() or ".png"))
+                      for i, p in enumerate(image_paths, 1)]
+    import shutil
+    os.makedirs(dest, exist_ok=True)
+    saved = []
+    for i, p in enumerate(image_paths, 1):
+        target = os.path.join(dest, "original-%d%s" % (i, os.path.splitext(p)[1].lower() or ".png"))
+        if not os.path.exists(target):
+            shutil.copy2(p, target)
+        saved.append(target)
+    return dest, saved
+
+
+def note_evidence(dest, info):
+    """One small file beside the images: the evidence is traceable to its row, and the row back to
+    its evidence, without reading the Sheet."""
+    try:
+        with open(os.path.join(dest, "record.json"), "w") as fh:
+            json.dump(info, fh, indent=2, ensure_ascii=False, sort_keys=True)
+            fh.write("\n")
+    except OSError as exc:
+        logline({"event": "evidence_note_failed", "dir": dest, "error": str(exc)[:200]})
+
+
+# --------------------------------------------------------------------- verbs
+
+def cmd_photo(args):
+    """Read a photograph or scan of a purchase document and record it, through `fin`.
+
+    No Gmail anywhere in this path: the image is local, so the whole route runs without a mailbox
+    and without the timer. `--dry-run` reads everything and writes nothing, including no evidence
+    folder.
+    """
+    env = load_env()
+    paths = []
+    for raw in args.paths:
+        p = os.path.abspath(raw)
+        if not os.path.exists(p):
+            die("no such file: %s" % p)
+        if p.lower().endswith(".pdf"):
+            paths += rasterise(p)
+        elif p.lower().endswith(IMAGE_EXTS):
+            paths.append(p)
+        else:
+            die("%s is not a photograph, a scanned image or a PDF" % os.path.basename(p))
+
+    sha = short_hash(b"".join(open(p, "rb").read() for p in paths))
+    source_ref = PHOTO_REF_PREFIX + sha
+    names = [os.path.basename(p) for p in paths]
+    report = {"ok": True, "dry_run": bool(args.dry_run), "pages": len(paths), "images": names,
+              "source_ref": source_ref}
+    if len(paths) > 1:
+        report["note"] = ("%d images are read as ONE document; an article shown in two overlapping "
+                          "shots is counted once" % len(paths))
+
+    # The cheap deterministic gate first (D17): measuring focus costs no model call, and a photograph
+    # nobody could read is not worth a request. Rule 18 handles what a metric cannot judge.
+    quality = [image_quality(p) for p in paths]
+    report["quality"] = quality
+    unreadable = [q for q in quality if not q["ok"]]
+    if unreadable and not args.ignore_quality:
+        report["ok"] = False
+        report["recorded"] = False
+        report["message"] = ("nothing recorded: %s. Send it again - hold still, fill the frame with "
+                             "the document, and send it as a FILE rather than a photo if you can."
+                             % "; ".join("%s: %s" % (q["path"], r) for q in unreadable
+                                         for r in q["reasons"]))
+        logline({"event": "photo_quality_refused", "images": names, "quality": quality})
+        print(json.dumps(report, indent=1, ensure_ascii=False))
+        return
+
+    kind = classify_document(paths, env)
+    report["classified"] = kind
+    if kind.get("error"):
+        report["ok"] = False
+        report["error"] = "could not classify the image: %s" % kind["error"]
+        print(json.dumps(report, indent=1, ensure_ascii=False))
+        return
+    if kind.get("document") != "purchase":
+        report["ok"] = False
+        report["recorded"] = False
+        report["message"] = ("nothing recorded: this does not look like a purchase document (%s)"
+                             % (kind.get("what") or kind.get("kind") or "no detail given"))
+        logline({"event": "photo_refused", "images": names, "classified": kind})
+        print(json.dumps(report, indent=1, ensure_ascii=False))
+        return
+
+    ledger = live_ledger()
+    same_ref = [r for r in ledger["records"].values()
+                if str(r.get("source_ref") or "") == source_ref]
+    if same_ref:
+        report["ok"] = False
+        report["recorded"] = False
+        report["message"] = ("nothing inserted: this exact image is already recorded as %s"
+                             % same_ref[0].get("id"))
+        print(json.dumps(report, indent=1, ensure_ascii=False))
+        return
+
+    primary = call_deepseek(paths, env, prompt=photo_prompt())
+    if primary.get("error"):
+        die("reading failed: %s" % primary["error"])
+    parsed = primary.get("parsed") or {}
+    if parsed.get("error"):
+        report["ok"] = False
+        report["recorded"] = False
+        report["message"] = "nothing recorded: %s" % parsed["error"]
+        print(json.dumps(report, indent=1, ensure_ascii=False))
+        return
+    report["model"] = primary.get("model")
+    report["parsed"] = parsed
+
+    ok, why = reconcile(parsed)
+    note = "self-consistent: " + why
+    if not ok:
+        logline({"event": "photo_reconcile_failed", "images": names, "detail": why})
+        second = call_openai_images(paths, env)
+        report["second_opinion"] = second
+        action, chosen, note = arbitrate(parsed, second)
+        if action == "ask":
+            report["ok"] = False
+            report["recorded"] = False
+            report["message"] = "nothing recorded - the two readings disagree: %s" % note
+            if not args.dry_run:
+                notify("A photographed document needs a look - the two readings disagree.\n\n"
+                       "%s\n\nNothing was recorded." % note)
+            print(json.dumps(report, indent=1, ensure_ascii=False))
+            return
+        if action == "total_only":
+            chosen = dict(chosen)
+            chosen["line_items"] = [{"description": "DOCUMENT TOTAL (detail disputed)",
+                                     "quantity": None, "unit_price": None, "discount": 0,
+                                     "total": chosen.get("total_payable")}]
+        parsed = chosen
+        report["parsed"] = parsed
+    report["reconciles"] = bool(ok)
+    report["note"] = note
+
+    vendor = (parsed.get("vendor_name") or "").strip() or "Unknown merchant"
+    cur = (parsed.get("currency") or "EUR")[:3].upper()
+    total = parsed.get("total_payable")
+    date = parsed.get("invoice_date") or args.date
+    report.update({"vendor": vendor, "total": total, "currency": cur, "date": date})
+    if not date:
+        report["ok"] = False
+        report["recorded"] = False
+        report["message"] = ("nothing recorded: the document's date is not readable. Tell me the "
+                             "date and run again with --date YYYY-MM-DD.")
+        if not args.dry_run:
+            notify("A photographed document has no readable date, so nothing was recorded.\n\n"
+                   "%s - %s%s\n\nTell me the date and I will enter it." % (vendor, total, cur))
+        print(json.dumps(report, indent=1, ensure_ascii=False))
+        return
+
+    match, why_match = find_purchase_match(vendor, total, date, ledger)
+    report["match"] = match
+    if not ledger["ok"]:
+        # Fail SAFE here, unlike the email route: a duplicate is the one mistake this route exists to
+        # prevent, and the operator is present to be asked.
+        report["ok"] = False
+        report["recorded"] = False
+        report["message"] = ("nothing inserted: I could not read the Sheet to check whether this "
+                             "purchase is already recorded")
+        if not args.dry_run:
+            notify("Nothing inserted - I could not read the Sheet, so I could not check whether "
+                   "this is already recorded.\n\n%s - %s%s, %s" % (vendor, total, cur, date))
+        logline({"event": "photo_ledger_unreadable", "images": names})
+        print(json.dumps(report, indent=1, ensure_ascii=False))
+        return
+    if match and not args.force_duplicate:
+        report["ok"] = False
+        report["recorded"] = False
+        report["message"] = ("nothing inserted: this purchase is already recorded as %s (%s)"
+                             % (match["record"], why_match))
+        if not args.dry_run:
+            notify("Not inserted - this looks like a purchase you already have.\n\n"
+                   "%s - %s%s, %s\nAlready recorded as %s%s.\n\n"
+                   "Reply if it really is a second purchase and I will enter it."
+                   % (vendor, total, cur, date, match["record"],
+                      " from your photograph" if match["channel"] == "photo" else ""))
+        logline({"event": "photo_skipped_duplicate", "images": names, "match": match})
+        print(json.dumps(report, indent=1, ensure_ascii=False))
+        return
+
+    dest, saved = store_evidence(paths, sha, dry=args.dry_run)
+    report["evidence"] = {"dir": dest, "files": [os.path.basename(s) for s in saved]}
+    out = record_invoice(parsed, vendor, source_ref, saved[0], date, dry=args.dry_run,
+                         force=bool(args.force_duplicate))
+    report["fin"] = out
+    if not out.get("ok"):
+        report["ok"] = False
+        report["recorded"] = False
+        report["error"] = out.get("error") or "fin refused the record"
+        print(json.dumps(report, indent=1, ensure_ascii=False))
+        return
+    report["record"] = out.get("record_id")
+    report["items"] = out.get("items")
+    report["message"] = "would record" if args.dry_run else "recorded"
+    if not args.dry_run:
+        note_evidence(dest, {"source_ref": source_ref, "record_id": out.get("record_id"),
+                             "vendor": vendor, "total": total, "currency": cur, "date": date,
+                             "files": [os.path.basename(s) for s in saved],
+                             "recorded_at": now_iso()})
+        notify("Recorded from a photographed document: %s - %s%s (%d line%s) - %s\n"
+               "record %s - reply if this is wrong and I will hide it"
+               % (vendor, total, cur, out.get("items") or 0,
+                  "" if (out.get("items") or 0) == 1 else "s", names[0], out.get("record_id")))
+        logline({"event": "photo_recorded", "images": names, "vendor": vendor, "total": total,
+                 "currency": cur, "record": out.get("record_id"), "items": out.get("items"),
+                 "source_ref": source_ref, "note": note})
+    print(json.dumps(report, indent=1, ensure_ascii=False))
+
+
+def cmd_scan(args):
+    env = load_env()
+    state = load_state()
+    since = args.since or state.get("since") or today()
+    lists = sender_lists()
+    try:
+        ledger = live_ledger()
+    except Exception as exc:  # an emailed invoice is ALWAYS recorded: this check must fail open here
+        logline({"event": "ledger_read_failed", "error": str(exc)[:200]})
+        ledger = {"items": [], "records": {}, "totals": {}, "ok": False}
+
+    # The 15-minute timer must not rescan an ever-growing mailbox, so the lookback is bounded. Held
+    # messages are added back explicitly below, because a sender answered after that window would
+    # otherwise never have its message processed. An explicit --since is a one-off backfill and is
+    # honoured as given, without the 30-day clamp.
+    floor = datetime.strptime(since, "%Y-%m-%d").date()
+    if args.since:
+        window = floor.isoformat()
+    else:
+        window = max(floor, (datetime.now(timezone.utc) - timedelta(days=30)).date()).isoformat()
+
+    messages = search(window, max_results=args.max, message_id=args.message)
+    by_id = {m.get("id"): m for m in messages if m.get("id")}
+    for addr, held in (state.get("held") or {}).items():
+        if sender_verdict(addr, lists) != "allowed":
+            continue
+        for h in held:
+            mid_held = h.get("message_id")
+            if mid_held and mid_held not in by_id:
+                by_id[mid_held] = {"id": mid_held, "from": addr, "subject": h.get("subject"),
+                                   "date": h.get("date")}
+    messages = list(by_id.values())
+
+    # Repair pass, before the early return: a message labelled but never archived is invisible to
+    # the search above, so nothing else would ever pick it up again.
+    repaired = [] if args.dry_run else archive_leftovers()
+
+    if not messages:
+        print(json.dumps({"ok": True, "messages_found": 0, "since": since,
+                          "archived_leftovers": repaired, "note": "nothing matched"}, indent=1))
+        return
+
+    report = {"messages_found": len(messages), "since": since, "window": window,
+              "archived_leftovers": repaired,
+              "processed": [], "held": [], "blocked": [], "skipped": [], "errors": []}
+
+    for m in messages:
+        mid = m.get("id")
+        raw_from = m.get("from") or ""
+        addr = sender_address(raw_from)
+        verdict = sender_verdict(addr, lists)
+
+        if verdict == "blocked":
+            report["blocked"].append({"message": mid, "from": addr})
+            logline({"event": "blocked_sender", "message": mid, "from": addr})
+            continue
+
+        if verdict == "unknown" and not args.force_sender:
+            detail = message_detail(mid)
+            pdfs = [a for a in (detail.get("attachments") or [])
+                    if (a.get("filename") or "").lower().endswith(".pdf")]
+            if not pdfs:
+                report["skipped"].append({"message": mid, "reason": "no PDF attachment"})
+                continue
+            already = any(h.get("message_id") == mid for h in state["held"].get(addr, []))
+            if not already:
+                state["held"].setdefault(addr, []).append({
+                    "message_id": mid, "subject": m.get("subject") or "",
+                    "date": m.get("date") or "", "first_seen": now_iso(),
+                    "filename": pdfs[0].get("filename")})
+                add_parameter("sender_pending", addr,
+                              "%s | first seen %s | %s" % (m.get("subject") or "-", now_iso(),
+                                                           m.get("date") or "-"))
+            report["held"].append({"message": mid, "from": addr,
+                                   "subject": m.get("subject"), "fn": (pdfs[0].get("filename"))})
+            if args.dry_run:
+                continue
+            if ask_about(addr, state):
+                notify("Unknown invoice sender - needs your decision.\n\n"
+                       "From: %s\nSubject: %s\nDate: %s\n\n"
+                       "Reply  allow %s   or   block %s\n"
+                       "(held, not lost - I will ask again tomorrow if you postpone)"
+                       % (addr, m.get("subject") or "-", m.get("date") or "-", addr, addr))
+            continue
+
+        detail = message_detail(mid)
+        pdfs = [a for a in (detail.get("attachments") or [])
+                if (a.get("filename") or "").lower().endswith(".pdf")]
+        if not pdfs:
+            report["skipped"].append({"message": mid, "reason": "no PDF attachment"})
+            continue
+
+        recorded_any = False
+        # A message whose files were all recorded earlier may still be unlabelled, if the run that
+        # recorded it died before labelling. Treat finishing that as work.
+        all_already_known = all(already_seen(state, mid, a.get("filename")) for a in pdfs)
+        for att in pdfs:
+            if already_seen(state, mid, att.get("filename")):
+                report["skipped"].append({"message": mid, "reason": "already recorded",
+                                          "file": att.get("filename")})
+                continue
+            source_ref = None
+            try:
+                pdf_path = download_attachment(mid, att["attachmentId"], att.get("filename"))
+                sha = short_hash(open(pdf_path, "rb").read())
+                source_ref = "%s#%s" % (mid, sha)
+                images = rasterise(pdf_path)
+                primary = call_deepseek(images, env)
+                if primary.get("error"):
+                    report["errors"].append({"message": mid, "stage": "primary",
+                                             "error": primary["error"]})
+                    continue
+                parsed = primary["parsed"]
+                if parsed.get("error"):
+                    report["skipped"].append({"message": mid, "reason": parsed["error"]})
+                    continue
+                ok, why = reconcile(parsed)
+                note = "primary self-consistent"
+                if not ok:
+                    logline({"event": "reconcile_failed", "message": mid, "detail": why})
+                    second = call_openai_pdf(pdf_path, env)
+                    action, chosen, note = arbitrate(parsed, second)
+                    if action == "ask":
+                        report["errors"].append({"message": mid, "stage": "reconcile",
+                                                 "detail": note})
+                        if not args.dry_run:
+                            notify("Invoice needs a look - the two readings disagree.\n\n"
+                                   "From: %s\nSubject: %s\nFile: %s\n\n%s\n\n"
+                                   "Nothing was recorded. Reply and I will sort it."
+                                   % (addr, m.get("subject") or "-", att.get("filename"), note))
+                        continue
+                    if action == "total_only":
+                        chosen = dict(chosen)
+                        chosen["line_items"] = [{"description": "INVOICE TOTAL (detail disputed)",
+                                                 "quantity": None, "unit_price": None,
+                                                 "discount": 0, "total": chosen.get("total_payable")}]
+                    parsed = chosen
+                vendor = (parsed.get("vendor_name") or addr).strip()
+                msg_date = (m.get("date") or "")[:10] or today()
+                # D3/D8: is this purchase already in the Sheet? An emailed invoice is ALWAYS recorded
+                # -- what a match can change is whether an earlier photograph of the same purchase
+                # survives beside it.
+                match, why_match = find_purchase_match(
+                    vendor, parsed.get("total_payable"), parsed.get("invoice_date") or msg_date,
+                    ledger)
+                out = record_invoice(parsed, vendor, source_ref, att.get("filename"),
+                                     msg_date, dry=args.dry_run)
+                if not out.get("ok"):
+                    report["errors"].append({"message": mid, "stage": "record",
+                                             "error": out.get("error")})
+                    continue
+                superseded = ""
+                if match and match["channel"] == "photo":
+                    if args.dry_run:
+                        report.setdefault("would_supersede", []).append(match)
+                    else:
+                        hid = hide_record_with_reason(
+                            match["record"],
+                            "superseded by the emailed invoice %s (record %s, %s %s%s)"
+                            % (source_ref, out.get("record_id"), vendor,
+                               parsed.get("total_payable"), parsed.get("currency") or "EUR"))
+                        report.setdefault("superseded", []).append(hid)
+                        if hid.get("hidden_items"):
+                            superseded = ("\nHidden: record %s, entered from your photograph of %s "
+                                          "-- same merchant, same amount. Hidden, not deleted."
+                                          % (match["record"], match["date"]))
+                if not args.dry_run:
+                    # Persist the dedup key IMMEDIATELY after the rows land. It used to be saved at the
+                    # end of the run, so a failure in between (a missing label, for one) left the rows
+                    # written with no record that they existed -- and a re-run would duplicate them.
+                    mark_seen(state, mid, att.get("filename"), sha, out.get("record_id"))
+                    recorded_any = True
+                    amount = parsed.get("total_payable")
+                    cur = (parsed.get("currency") or "EUR")
+                    notify("Recorded from your mail: %s - %s%s (%d line%s) - %s%s"
+                           % (vendor, amount, cur, out.get("items") or 0,
+                              "" if (out.get("items") or 0) == 1 else "s",
+                              att.get("filename"), superseded))
+                    logline({"event": "recorded", "message": mid, "vendor": vendor,
+                             "total": amount, "currency": cur, "record": out.get("record_id"),
+                             "items": out.get("items"), "note": note})
+                report["processed"].append({
+                    "message": mid, "file": att.get("filename"), "record": out.get("record_id"),
+                    "items": out.get("items"), "vendor": vendor,
+                    "total": parsed.get("total_payable"), "currency": parsed.get("currency"),
+                    "note": note,
+                    "would_write": out.get("would_write") if args.dry_run else None})
+            except SystemExit:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                report["errors"].append({"message": mid, "stage": "unexpected", "error": str(exc)[:200]})
+
+        if (recorded_any or all_already_known) and not args.dry_run:
+            ensure_label()
+            if not label_and_archive(mid):
+                report.setdefault("warnings", []).append(
+                    {"message": mid, "warning": "recorded, but could not label/archive it"})
+
+    if not args.dry_run:
+        save_state(state)
+    report["ok"] = True
+    report["dry_run"] = args.dry_run
+    report["processed_total"] = len(state["processed"])
+    print(json.dumps(report, indent=1, ensure_ascii=False))
+
+
+def cmd_senders(args):
+    lists = sender_lists()
+    state = load_state()
+    print(json.dumps({"ok": True, "allowed": [x["address"] for x in lists["sender_allow"]],
+                      "blocked": [x["address"] for x in lists["sender_block"]],
+                      "pending": [x["address"] for x in lists["sender_pending"]],
+                      "held_messages": {k: len(v) for k, v in state["held"].items()},
+                      "since": state.get("since")}, indent=1, ensure_ascii=False))
+
+
+def cmd_decide(args, to_key):
+    lists = sender_lists()
+    addr = args.address.strip().lower()
+    idx = mark_sender(addr, to_key)
+    if idx is None:
+        add_parameter(to_key, addr, "decided %s (approved by operator)" % now_iso())
+    state = load_state()
+    state["held"].pop(addr, None)
+    state["asked"].pop(addr, None)
+    save_state(state)
+    out = {"ok": True, "address": addr, "now": to_key}
+    if to_key == "sender_allow":
+        out["next"] = "run: invoices scan   (the held message will be processed)"
+    print(json.dumps(out, indent=1))
+
+
+def cmd_hold(args):
+    state = load_state()
+    print(json.dumps({"ok": True, "held": state["held"], "asked": state["asked"],
+                      "processed_count": len(state["processed"])}, indent=1,
+                     ensure_ascii=False))
+
+
+def cmd_extract(args):
+    """Read a local PDF end to end and show what would be recorded. Never writes."""
+    env = load_env()
+    path = os.path.abspath(args.path)
+    if not os.path.exists(path):
+        die("no such file: %s" % path)
+    images = rasterise(path)
+    primary = call_deepseek(images, env)
+    if primary.get("error"):
+        die("primary extraction failed: %s" % primary["error"])
+    ok, why = reconcile(primary["parsed"])
+    result = {"ok": True, "file": path, "pages": len(images), "model": primary.get("model"),
+              "usage": primary.get("usage"), "reconciles": ok, "why": why,
+              "parsed": primary["parsed"]}
+    if not ok:
+        result["second_opinion"] = call_openai_pdf(path, env)
+        result["action"], chosen, note = arbitrate(primary["parsed"], result["second_opinion"])
+        result["note"] = note
+        result["chosen"] = chosen
+    print(json.dumps(result, indent=1, ensure_ascii=False))
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="invoices", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="verb", required=True)
+
+    s = sub.add_parser("scan", help="find, gate, read and record invoices")
+    s.add_argument("--since", help="only messages after this date (YYYY-MM-DD)")
+    s.add_argument("--max", type=int, default=25)
+    s.add_argument("--message", help="process one specific message id")
+    s.add_argument("--dry-run", action="store_true", help="read everything, write nothing")
+    s.add_argument("--force-sender", action="store_true",
+                   help="process even if the sender is not on the allow list")
+    s.set_defaults(func=cmd_scan)
+
+    sub.add_parser("senders", help="show the allow/block/pending lists").set_defaults(func=cmd_senders)
+
+    a = sub.add_parser("allow", help="allow a sender and release its held messages")
+    a.add_argument("address"); a.set_defaults(func=lambda x: cmd_decide(x, "sender_allow"))
+
+    b = sub.add_parser("block", help="block a sender")
+    b.add_argument("address"); b.set_defaults(func=lambda x: cmd_decide(x, "sender_block"))
+
+    sub.add_parser("hold", help="show held messages and state").set_defaults(func=cmd_hold)
+
+    e = sub.add_parser("extract", help="read a local PDF (no Gmail, never writes)")
+    e.add_argument("path"); e.set_defaults(func=cmd_extract)
+
+    ph = sub.add_parser("photo", help="read a photograph or scan of a purchase document")
+    ph.add_argument("paths", nargs="+", help="one or more images, or a scanned PDF")
+    ph.add_argument("--date", help="use this date when the document has no readable date")
+    ph.add_argument("--dry-run", action="store_true", help="read everything, write nothing")
+    ph.add_argument("--force-duplicate", action="store_true",
+                    help="record even when it looks like a purchase already in the sheet")
+    ph.add_argument("--ignore-quality", action="store_true",
+                    help="read it even if the image is out of focus or too small")
+    ph.set_defaults(func=cmd_photo)
+
+    args = ap.parse_args()
+    # This script loads the sibling's .env (~/.pi/agent-financials/.env) itself and publishes it to
+    # every child (gog, curl, fin). Required under systemd, where gog cannot prompt for its
+    # keyring password and every call dies with "no TTY available for keyring file backend".
+    for k, v in load_env().items():
+        if v:
+            os.environ[k] = v
+    preflight()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

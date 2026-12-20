@@ -1,0 +1,827 @@
+#!/usr/bin/env python3
+"""fin - the only route from the financials agent to the Financials Sheet.
+
+Fixed verbs, no free-form shell. Reads go through `gog --readonly`. Nothing here can delete:
+there is no delete verb for rows, tabs or files. Rows are hidden (`is_deleted=TRUE`), never erased.
+
+    fin read    items|records|parameters [--type T] [--from D] [--to D] [--merchant S]
+                [--record-id ID] [--limit N] [--include-deleted]
+    fin record  --type expense|income --amount N [--currency EUR] [--date D] [--description S]
+                [--merchant S] [--quantity N] [--unit-price N] [--discount N] [--category S]
+                [--payment-method S] [--name S] [--context S] [--source-ref REF]
+                [--source-file F] [--source S] [--extra-items FILE] [--force]
+    fin update  items|records <id> field=value... --reason TEXT
+    fin summary [--from D] [--to D]   (a range excludes rows with no stored date)
+    fin merchant list
+    fin merchant add "<name>"
+    fin merchant alias "<variant>" --to "<canonical>"
+    fin merchant rename "<old>" --to "<new>" --reason TEXT
+    fin log     <action> <object_type> [--object-id ID] [--details TEXT]
+
+Global: --dry-run (write nothing, print the plan), --json (default output is JSON).
+
+Store pointer: <home>/store.json  (home = ~/.pi/agent-financials/financials)
+Call log:     <home>/logs/fin.jsonl
+Change trail: <home>/logs/changes.jsonl   (field-level old -> new, with the reason)
+
+Merchant list (D12): lives in `parameters` -- one row per canonical name (`key = merchant`), one row
+per known variant (`key = merchant_alias`, canonical in `notes`). `--merchant` is canonicalised here,
+not by the caller: case, accents, punctuation and spacing are ignored, aliases and partial mentions
+match, and a genuinely new name is added to the list and reported as `merchant_resolved: added`.
+
+Enforcement notes:
+- Reads always pass `gog --readonly`.
+- Every write is read back cell by cell and compared; a mismatch is a hard failure, because the
+  Sheets CLI can flatten, split or retype a value silently (commas split rows; `09:14` loses its
+  zero padding). "The API returned 200" is not evidence the data is right.
+- Text values that start with `= + - @` are prefixed with an apostrophe, because the write goes
+  through USER_ENTERED and would otherwise become a formula.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import unicodedata
+from datetime import datetime, timedelta, timezone
+
+HOME = os.path.expanduser("~")
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # sibling home
+STORE = os.path.join(BASE, "store.json")
+LOGDIR = os.path.join(BASE, "logs")
+LOG = os.path.join(LOGDIR, "fin.jsonl")
+CHANGES = os.path.join(LOGDIR, "changes.jsonl")
+
+RECORDS = "financial_records"
+ITEMS = "financial_items"
+PARAMS = "parameters"
+
+RECORD_COLS = ["id", "legacy_id", "record_name", "record_context", "status", "error_message",
+               "source_item_id", "source_ref", "source_filename", "created_by", "is_deleted",
+               "created_at"]
+ITEM_COLS = ["id", "legacy_id", "record_id", "line_index", "source", "type", "amount", "currency",
+             "quantity", "unit_price", "discount", "category", "merchant", "transaction_date",
+             "description", "payment_method", "is_deleted", "created_at"]
+
+# Which columns of which tab are money-semantics: changing them needs --reason.
+REASON_REQUIRED = {
+    ITEMS: {"amount", "type", "currency", "transaction_date", "quantity", "unit_price", "discount"},
+    RECORDS: {"status", "source_ref"},
+}
+
+# ...but on any tab these always need one, because they change what a reader would believe.
+REASON_ALWAYS = {"is_deleted"}
+
+NEAR_DUP_WINDOW = timedelta(minutes=15)
+
+CHUNK = 200  # ranges per batch-update call
+
+TYPE_VALUES = ("expense", "income")
+SOURCE_VALUES = ("manual", "receipt", "expense", "invoice")
+
+# short names the agent may use on the command line
+TAB_ALIASES = {"items": ITEMS, "item": ITEMS, "records": RECORDS, "record": RECORDS,
+               "params": PARAMS, "parameters": PARAMS}
+
+
+def resolve_tab(name):
+    tab = TAB_ALIASES.get(str(name).lower(), name)
+    if tab not in (RECORDS, ITEMS, PARAMS):
+        die("unknown tab %r (use items, records or parameters)" % name)
+    return tab
+
+
+def die(msg, code=2):
+    print(json.dumps({"ok": False, "error": msg}), file=sys.stderr)
+    sys.exit(code)
+
+
+def now_iso():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def today_iso():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def logline(record, path=None):
+    os.makedirs(LOGDIR, exist_ok=True)
+    with open(path or LOG, "a") as fh:
+        fh.write(json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n")
+
+
+def col_letter(n):
+    s = ""
+    while n > 0:
+        n, r = divmod(n - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def as_text(value):
+    """What a cell will read back as, so a comparison is about content, not Python types."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, float) and value == int(value):
+        return str(int(value))
+    return str(value).strip()
+
+
+def safe_text(value):
+    """USER_ENTERED would turn '=SUM(A1)' into a formula. Force text with a leading apostrophe."""
+    s = as_text(value)
+    return "'" + s if s[:1] in ("=", "+", "-", "@") else s
+
+
+def as_number(value):
+    if value in (None, ""):
+        return ""
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        die("not a number: %r" % value)
+    return int(f) if f == int(f) else f
+
+
+def require_positive_amount(value, label="amount"):
+    n = as_number(value)
+    if n == "":
+        die("%s is required" % label)
+    if float(n) < 0:
+        die("%s must be a positive number, got %s" % (label, as_text(n)))
+    return n
+
+
+def norm_name(value):
+    """Fold a merchant name for comparison: case, accents, punctuation and spacing are noise.
+    'Intermarché — Supervillareal LDA' and 'intermarche supervillareal lda' must match."""
+    s = unicodedata.normalize("NFKD", as_text(value))
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    s = "".join(c if c.isalnum() else " " for c in s.lower())
+    return " ".join(s.split())
+
+
+def words_contain(spoken_norm, canonical_norm):
+    """True when the stored name is a whole-word phrase inside what was said.
+
+    'galp vila real' contains 'galp'. The reverse is not a match: 'real' does not
+    contain 'lidl vila real', and 'galp' is not a prefix of 'galpao'.
+    """
+    spoken = spoken_norm.split()
+    needle = canonical_norm.split()
+    if not needle or len(needle) > len(spoken):
+        return False
+    width = len(needle)
+    return any(spoken[i:i + width] == needle for i in range(len(spoken) - width + 1))
+
+
+def in_date_window(transaction_date, date_from, date_to):
+    """A ranged query keeps only rows whose stored transaction date falls inside it.
+
+    A row with no stored date is left out of a range. It is kept when no range is set.
+    """
+    d = as_text(transaction_date)[:10]
+    if (date_from or date_to) and not d:
+        return False
+    if date_from and d and d < date_from:
+        return False
+    if date_to and d and d > date_to:
+        return False
+    return True
+
+
+def is_primary_line(line_index):
+    """The first money line of a record. Extra receipt lines are not duplicate candidates."""
+    text = as_text(line_index)
+    if text in ("", "0", "0.0"):
+        return True
+    try:
+        return float(text) == 0.0
+    except ValueError:
+        return False
+
+
+def load_store():
+    try:
+        with open(STORE) as fh:
+            return json.load(fh)
+    except Exception as exc:  # noqa: BLE001
+        die("cannot read store pointer %s: %s" % (STORE, exc))
+
+
+class Fin:
+    def __init__(self, dry=False):
+        self.store = load_store()
+        self.sid = self.store["spreadsheet_id"]
+        self.account = self.store["account"]
+        self.dry = dry
+        self.headers = {}
+
+    # ---------------------------------------------------------------- low level
+
+    def gog(self, args, readonly=False, parse=True):
+        argv = ["gog"] + args + ["-a", self.account, "-j"]
+        if readonly:
+            argv.append("--readonly")
+        if self.dry and not readonly:
+            argv.append("-n")
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=180)
+        out, err = (proc.stdout or "").strip(), (proc.stderr or "").strip()
+        logline({"ts": now_iso(), "argv": argv, "rc": proc.returncode,
+                 "error": err[:600] if proc.returncode else ""})
+        if proc.returncode != 0:
+            die("%s failed: %s" % (" ".join(args[:2]), (err or out)[:500]))
+        if not parse:
+            return out
+        try:
+            return json.loads(out) if out else {}
+        except json.JSONDecodeError:
+            return {"raw": out}
+
+    def head(self, tab):
+        if tab not in self.headers:
+            data = self.gog(["sheets", "get", self.sid, "%s!A1:ZZ1" % tab], readonly=True)
+            row = (data.get("values") or [[]])[0]
+            if not row:
+                die("tab %r has no header row" % tab)
+            self.headers[tab] = [str(c).strip() for c in row]
+        return self.headers[tab]
+
+    def rows(self, tab):
+        heads = self.head(tab)
+        last = col_letter(len(heads))
+        data = self.gog(["sheets", "get", self.sid, "%s!A1:%s" % (tab, last)], readonly=True)
+        out = []
+        for idx, raw in enumerate((data.get("values") or [])[1:], start=2):
+            if not any(str(c).strip() for c in raw):
+                continue
+            padded = list(raw) + [""] * (len(heads) - len(raw))
+            out.append((idx, dict(zip(heads, padded))))
+        return heads, out
+
+    def next_id(self, tab):
+        _, existing = self.rows(tab)
+        prefix = {RECORDS: "fr", ITEMS: "fn"}.get(tab, tab[:2])
+        nums = []
+        for _, r in existing:
+            tail = str(r.get("id", "")).rsplit("-", 1)[-1]
+            if tail.isdigit():
+                nums.append(int(tail))
+        return "%s-%03d" % (prefix, (max(nums) + 1) if nums else 1)
+
+    def next_row_index(self, tab):
+        _, rows = self.rows(tab)
+        return (max(i for i, _ in rows) + 1) if rows else 2
+
+    def write(self, ranges):
+        """ranges: [(A1 range, [[values]])] -- as JSON, so commas and pipes in values are safe."""
+        payload = [{"range": rng, "values": vals} for rng, vals in ranges]
+        self.gog(["sheets", "batch-update", self.sid, "--input", "USER_ENTERED",
+                  "--data-json", json.dumps(payload, ensure_ascii=False)])
+
+    def write_verified(self, ranges, first_row, last_row, tab):
+        """Write, then read the same rows back and compare cell by cell."""
+        self.write(ranges)
+        if self.dry:
+            return
+        heads = self.head(tab)
+        last = col_letter(len(heads))
+        got = self.gog(["sheets", "get", self.sid, "%s!A%d:%s%d" % (tab, first_row, last, last_row)],
+                       readonly=True).get("values") or []
+        sent = [row for _, values in ranges for row in values]
+        if len(got) != len(sent):
+            die("read-back mismatch in %s: wrote %d rows, read %d back" % (tab, len(sent), len(got)))
+        for i, (want, have) in enumerate(zip(sent, got)):
+            for j, col in enumerate(heads):
+                a, b = as_text(want[j]).lstrip("'"), as_text(have[j] if j < len(have) else "")
+                if a != b:
+                    logline({"ts": now_iso(), "event": "readback_mismatch", "tab": tab,
+                             "row": first_row + i, "column": col, "sent": a, "read": b})
+                    die("read-back mismatch in %s row %d, column %r: sent %r, read %r. "
+                        "The write was NOT confirmed." % (tab, first_row + i, col, a, b))
+        logline({"ts": now_iso(), "event": "readback_ok", "tab": tab, "rows": len(sent)})
+
+    # ---------------------------------------------------------------- merchants
+
+    MERCHANT_ROW = "merchant"        # parameters row whose value is a canonical name
+    ALIAS_ROW = "merchant_alias"     # parameters row whose value is a variant, notes = canonical
+
+    def merchants(self):
+        """(canonicals, aliases) where aliases maps norm(variant) -> canonical."""
+        _, rows = self.rows(PARAMS)
+        canon, aliases = [], {}
+        for _, r in rows:
+            key = as_text(r.get("key")).strip().lower()
+            value = as_text(r.get("value")).strip()
+            notes = as_text(r.get("notes")).strip()
+            if key == self.MERCHANT_ROW and value:
+                canon.append(value)
+            elif key == self.ALIAS_ROW and value and notes:
+                aliases[norm_name(value)] = notes
+        return canon, aliases
+
+    def resolve_merchant(self, spoken, create=True):
+        """Map what was said to a canonical name. Returns (canonical, how_it_resolved)."""
+        canon, aliases = self.merchants()
+        by_norm = {norm_name(c): c for c in canon}
+        spoken_n = norm_name(spoken)
+        if not spoken_n:
+            return "", "blank"
+        if spoken_n in by_norm:
+            return by_norm[spoken_n], "exact"
+        if spoken_n in aliases:
+            return aliases[spoken_n], "alias"
+        # a known merchant mentioned with extra words ("Galp Vila Real" for "Galp").
+        # The stored name must be a whole-word phrase inside what was said. The longest
+        # such name wins, so "Pingo Doce" beats "Pingo".
+        best = None
+        for norm, c in by_norm.items():
+            if not words_contain(spoken_n, norm):
+                continue
+            rank = (len(norm.split()), len(norm))
+            if best is None or rank > best[0]:
+                best = (rank, c)
+        if best:
+            return best[1], "partial"
+        if not create:
+            return as_text(spoken), "unknown"
+        self.add_merchant(spoken)
+        return as_text(spoken), "added"
+
+    def add_merchant(self, name, canonical=None):
+        canon, aliases = self.merchants()
+        target = canonical or as_text(name)
+        if canonical is None:
+            if norm_name(name) in {norm_name(c) for c in canon}:
+                return
+            row = self.next_row_index(PARAMS)
+            self.write_verified([("%s!A%d" % (PARAMS, row), [[self.MERCHANT_ROW, target, ""]])],
+                                row, row, PARAMS)
+            logline({"ts": now_iso(), "event": "merchant_added", "value": target},
+                    path=CHANGES)
+        else:
+            if norm_name(name) in aliases and aliases[norm_name(name)] == target:
+                return
+            if norm_name(name) in {norm_name(c) for c in canon}:
+                die("%r is already a canonical merchant; use rename, not alias" % name)
+            row = self.next_row_index(PARAMS)
+            self.write_verified([("%s!A%d" % (PARAMS, row),
+                                  [[self.ALIAS_ROW, as_text(name), target]])], row, row, PARAMS)
+            logline({"ts": now_iso(), "event": "merchant_alias_added", "value": as_text(name),
+                     "canonical": target}, path=CHANGES)
+
+    def merchant_cmd(self, action, args, opts):
+        canon, aliases = self.merchants()
+        if action == "list":
+            variants = {}
+            for v, c in aliases.items():
+                variants.setdefault(c, []).append(v)
+            print(json.dumps({"ok": True, "count": len(canon),
+                              "merchants": [{"name": c, "aliases": sorted(variants.get(c, []))}
+                                             for c in canon]}, indent=1, ensure_ascii=False))
+            return
+        if action == "add":
+            if not args:
+                die("fin merchant add needs a name")
+            name = " ".join(args)
+            if norm_name(name) in {norm_name(c) for c in canon}:
+                die("%r is already on the list" % name)
+            if self.dry:
+                print(json.dumps({"ok": True, "dry_run": True, "would_add": name}))
+                return
+            self.add_merchant(name)
+            print(json.dumps({"ok": True, "added": name, "count": len(canon) + 1},
+                             indent=1, ensure_ascii=False))
+            return
+        if action == "alias":
+            if not args or not opts.to:
+                die("fin merchant alias <variant> --to \"<canonical>\"")
+            variant = " ".join(args)
+            canonical, how = self.resolve_merchant(opts.to, create=False)
+            if how not in ("exact", "alias", "partial"):
+                die("canonical merchant %r is not on the list; add it first" % opts.to)
+            if self.dry:
+                print(json.dumps({"ok": True, "dry_run": True, "would_alias": variant,
+                                  "to": canonical}))
+                return
+            self.add_merchant(variant, canonical=canonical)
+            print(json.dumps({"ok": True, "alias": variant, "to": canonical},
+                             indent=1, ensure_ascii=False))
+            return
+        if action == "rename":
+            if not args or not opts.to:
+                die("fin merchant rename \"<old>\" --to \"<new>\" --reason TEXT")
+            if not opts.reason:
+                die("--reason is required for a rename: it rewrites every row using the old name")
+            old_c, how = self.resolve_merchant(" ".join(args), create=False)
+            if how not in ("exact", "alias", "partial"):
+                die("%r is not on the merchant list" % " ".join(args))
+            new_name = as_text(opts.to)
+
+            # 1. the parameters row
+            _, prows = self.rows(PARAMS)
+            targets = [(i, r) for i, r in prows
+                       if as_text(r.get("key")).strip().lower() == self.MERCHANT_ROW
+                       and norm_name(r.get("value")) == norm_name(old_c)]
+            if not targets:
+                die("no canonical parameters row for %r" % old_c)
+
+            # 2. every live item row using the old spelling
+            heads, irows = self.rows(ITEMS)
+            hits = [(i, r) for i, r in irows if norm_name(r.get("merchant")) == norm_name(old_c)]
+
+            if self.dry:
+                print(json.dumps({"ok": True, "dry_run": True, "from": old_c, "to": new_name,
+                                  "parameters_rows": len(targets), "item_rows": len(hits)},
+                                 indent=1, ensure_ascii=False))
+                return
+
+            col = col_letter(heads.index("merchant") + 1)
+            mcol = col_letter(self.head(PARAMS).index("value") + 1)
+            ranges = [("%s!%s%d" % (PARAMS, mcol, i), [[new_name]]) for i, _ in targets]
+            ranges += [("%s!%s%d" % (ITEMS, col, i), [[new_name]]) for i, _ in hits]
+            for start in range(0, len(ranges), CHUNK):
+                self.write(ranges[start:start + CHUNK])
+
+            # read every rewritten item cell straight back
+            for i, r in hits:
+                got = self.gog(["sheets", "get", self.sid,
+                                "%s!%s%d" % (ITEMS, col, i)], readonly=True)
+                have = as_text(((got.get("values") or [[]])[0] or [""])[0])
+                if have != new_name:
+                    die("read-back mismatch renaming %s on %s row %d: read %r"
+                        % (old_c, ITEMS, i, have))
+            logline({"ts": now_iso(), "event": "merchant_renamed", "from": old_c, "to": new_name,
+                     "parameters_rows": len(targets), "item_rows": len(hits),
+                     "reason": opts.reason, "actor": self.account}, path=CHANGES)
+            print(json.dumps({"ok": True, "from": old_c, "to": new_name,
+                              "parameters_rows": len(targets), "item_rows": len(hits),
+                              "verified": True}, indent=1, ensure_ascii=False))
+            return
+        die("unknown merchant action %r (list, add, alias, rename)" % action)
+
+    # ---------------------------------------------------------------- verbs
+
+    def read(self, tab, opts):
+        _, rows = self.rows(tab)
+        out = []
+        for _, r in rows:
+            if not opts.include_deleted and as_text(r.get("is_deleted")).upper() == "TRUE":
+                continue
+            if opts.type and as_text(r.get("type")).lower() != opts.type.lower():
+                continue
+            if opts.merchant and opts.merchant.lower() not in as_text(r.get("merchant")).lower():
+                continue
+            if opts.record_id and as_text(r.get("record_id") or r.get("id")) != opts.record_id:
+                continue
+            if not in_date_window(r.get("transaction_date"), opts.date_from, opts.date_to):
+                continue
+            out.append(r)
+        if opts.limit:
+            out = out[-opts.limit:]
+        print(json.dumps({"ok": True, "tab": tab, "count": len(out), "rows": out},
+                         indent=1, ensure_ascii=False))
+
+    def summary(self, opts):
+        _, rows = self.rows(ITEMS)
+        totals = {}
+        skipped = []
+        for _, r in rows:
+            if as_text(r.get("is_deleted")).upper() == "TRUE":
+                continue
+            if not in_date_window(r.get("transaction_date"), opts.date_from, opts.date_to):
+                continue
+            raw = as_text(r.get("amount"))
+            try:
+                amount = float(raw or 0)
+            except ValueError:
+                skipped.append(as_text(r.get("id")) or "?")
+                continue
+            key = (as_text(r.get("type")) or "?", as_text(r.get("currency")) or "?")
+            total, n = totals.get(key, (0.0, 0))
+            totals[key] = (round(total + amount, 2), n + 1)
+        by_currency = {}
+        for (typ, cur), (total, n) in totals.items():
+            slot = by_currency.setdefault(cur, {"expense": 0.0, "income": 0.0, "rows": {}})
+            slot[typ] = round(slot.get(typ, 0.0) + total, 2)
+            slot["rows"][typ] = n
+        for cur, slot in by_currency.items():
+            slot["balance"] = round(slot.get("income", 0.0) - slot.get("expense", 0.0), 2)
+        note = ("hidden rows (is_deleted=TRUE) are excluded here. A --from/--to "
+                "range also excludes rows with no stored transaction_date. The "
+                "sheet's own SUMIFS counts hidden rows unless you add "
+                "is_deleted=FALSE as a criterion.")
+        if skipped:
+            note += " skipped_non_numeric rows were left out of the totals."
+        print(json.dumps({"ok": True, "by_currency": by_currency,
+                          "skipped_non_numeric": skipped, "note": note},
+                         indent=1, ensure_ascii=False))
+
+    def record(self, opts):
+        if not opts.amount:
+            die("--amount is required")
+        if opts.type not in TYPE_VALUES:
+            die("--type must be one of %s" % ", ".join(TYPE_VALUES))
+        source = opts.source or "manual"
+        if source not in SOURCE_VALUES:
+            die("--source must be one of %s" % ", ".join(SOURCE_VALUES))
+        amount = require_positive_amount(opts.amount)
+
+        _, records = self.rows(RECORDS)
+        _, items = self.rows(ITEMS)
+
+        # D6(a): one successful record per source document
+        if opts.source_ref:
+            for _, r in records:
+                if as_text(r.get("source_ref")) == opts.source_ref \
+                        and as_text(r.get("is_deleted")).upper() != "TRUE":
+                    die("a live record already exists for source_ref %r (record %s)"
+                        % (opts.source_ref, r.get("id")))
+
+        # Resolve before the duplicate check so two shops with the same amount are not the same
+        # purchase. create=False here: a new name is added only after the check passes.
+        merchant, merchant_how = "", "blank"
+        if opts.merchant:
+            merchant, merchant_how = self.resolve_merchant(opts.merchant, create=False)
+
+        # D6(b)-ish: a spoken entry repeated within a short window is almost always a double-tap.
+        # The shop is part of the match. Both blank still matches.
+        date = opts.date or today_iso()
+        if not opts.force:
+            cutoff = datetime.now(timezone.utc) - NEAR_DUP_WINDOW
+            for _, r in items:
+                if as_text(r.get("is_deleted")).upper() == "TRUE":
+                    continue
+                if as_text(r.get("type")).lower() != opts.type:
+                    continue
+                if as_text(r.get("amount")) != as_text(amount):
+                    continue
+                if as_text(r.get("currency") or "EUR") != (opts.currency or "EUR"):
+                    continue
+                if norm_name(r.get("merchant")) != norm_name(merchant):
+                    continue
+                if not is_primary_line(r.get("line_index")):
+                    continue
+                created = as_text(r.get("created_at"))
+                try:
+                    when = datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ").replace(
+                        tzinfo=timezone.utc)
+                except ValueError:
+                    continue
+                if when >= cutoff:
+                    shop = as_text(r.get("merchant")) or "no merchant"
+                    die("looks like a duplicate of %s (%s %s, %s, recorded %s, %d minutes ago). "
+                        "Re-run with --force if it really is a second entry."
+                        % (r.get("id"), r.get("amount"), r.get("currency"), shop, created,
+                           int((datetime.now(timezone.utc) - when).total_seconds() // 60)))
+
+        if merchant_how == "unknown" and not self.dry:
+            self.add_merchant(merchant)
+            merchant_how = "added"
+
+        rec_id = self.next_id(RECORDS)
+        item_id = self.next_id(ITEMS)
+        created = now_iso()
+        user = self.store.get("account", "")
+        row_r = self.next_row_index(RECORDS)
+        row_i = self.next_row_index(ITEMS)
+
+        record_row = [rec_id, "", safe_text(opts.name or merchant or opts.description),
+                      safe_text(opts.context), "success", "", "", safe_text(opts.source_ref),
+                      safe_text(opts.source_file), user, "FALSE", created]
+        item = {
+            "id": item_id, "legacy_id": "", "record_id": rec_id, "line_index": 0, "source": source,
+            "type": opts.type, "amount": amount, "currency": opts.currency or "EUR",
+            "quantity": as_number(opts.quantity), "unit_price": as_number(opts.unit_price),
+            "discount": as_number(opts.discount) if opts.discount else "",
+            "category": safe_text(opts.category), "merchant": safe_text(merchant),
+            "transaction_date": date, "description": safe_text(opts.description),
+            "payment_method": safe_text(opts.payment_method), "is_deleted": "FALSE",
+            "created_at": created,
+        }
+        extra = json.load(open(opts.extra_items)) if opts.extra_items else []
+        rows_i = [[item[c] for c in ITEM_COLS]]
+        for n, more in enumerate(extra, start=1):
+            # Refuse rather than silently ignore: an unknown key used to be dropped, which meant a
+            # second item quietly inherited the first item's amount. Wrong data beats no data only
+            # if nobody notices -- so make it impossible to miss.
+            unknown = sorted(k for k in more if k not in ITEM_COLS)
+            if unknown:
+                die("--extra-items entry %d has unknown key(s): %s. Use real column names."
+                    % (n, ", ".join(unknown)))
+            if "amount" not in more or more["amount"] in (None, ""):
+                die("--extra-items entry %d has no 'amount'. Refusing, because a missing amount "
+                    "would silently inherit the first item's amount." % n)
+            more["amount"] = require_positive_amount(more["amount"], "--extra-items entry %d amount" % n)
+            extra_item = dict(item)
+            extra_item.update(more)
+            extra_item["id"] = "%s-%03d" % (item_id.rsplit("-", 1)[0],
+                                            int(item_id.rsplit("-", 1)[1]) + n)
+            extra_item["line_index"] = n
+            rows_i.append([extra_item[c] for c in ITEM_COLS])
+
+        if self.dry:
+            print(json.dumps({"ok": True, "dry_run": True, "would_write": {
+                RECORDS: [record_row], ITEMS: rows_i}}, indent=1, ensure_ascii=False))
+            return
+        self.write_verified([("%s!A%d" % (RECORDS, row_r), [record_row])],
+                            row_r, row_r, RECORDS)
+        self.write_verified([("%s!A%d" % (ITEMS, row_i), rows_i)],
+                            row_i, row_i + len(rows_i) - 1, ITEMS)
+        logline({"ts": created, "event": "recorded", "record": rec_id, "item": item_id,
+                 "type": opts.type, "amount": as_text(as_number(opts.amount)),
+                 "currency": opts.currency or "EUR", "extra_items": len(rows_i) - 1,
+                 "merchant": merchant, "merchant_how": merchant_how})
+        print(json.dumps({"ok": True, "record_id": rec_id, "item_id": item_id,
+                          "items": len(rows_i), "type": opts.type,
+                          "amount": as_text(as_number(opts.amount)),
+                          "currency": opts.currency or "EUR",
+                          "merchant": merchant, "merchant_resolved": merchant_how,
+                          "record_row": row_r, "item_row": row_i,
+                          "verified": True}, indent=1, ensure_ascii=False))
+
+    def update(self, tab, row_id, pairs, reason):
+        tab = resolve_tab(tab)
+        if tab not in (RECORDS, ITEMS):
+            die("update works on items or records")
+        heads, rows = self.rows(tab)
+        target = next(((i, r) for i, r in rows if as_text(r.get("id")) == row_id), None)
+        if not target:
+            die("no live row with id %r in %s" % (row_id, tab))
+        row_idx, current = target
+
+        updates = []
+        for pair in pairs:
+            if "=" not in pair:
+                die("expected field=value, got %r" % pair)
+            field, value = pair.split("=", 1)
+            field = field.strip()
+            if field not in heads:
+                die("tab %r has no column %r (columns: %s)" % (tab, field, ", ".join(heads)))
+            if field in ("id", "legacy_id", "created_at"):
+                die("column %r is immutable" % field)
+            if field == "amount":
+                require_positive_amount(value)
+            if tab == RECORDS and field == "status":
+                if value.strip().lower() != "success":
+                    die("financial_records.status may only be set to success")
+                value = "success"
+            updates.append((field, value))
+
+        needs_reason = {f for f, _ in updates} & (REASON_REQUIRED.get(tab, set()) | REASON_ALWAYS)
+        if needs_reason and not reason:
+            die("--reason is required when changing %s" % ", ".join(sorted(needs_reason)))
+
+        # write, then read every changed cell back and compare
+        sent = {}
+        ranges = []
+        for field, value in updates:
+            col = col_letter(heads.index(field) + 1)
+            if field in ("amount", "quantity", "unit_price", "discount", "line_index"):
+                cell = as_number(value)
+            else:
+                cell = safe_text(value)
+            sent[field] = as_text(cell).lstrip("'")
+            ranges.append(("%s!%s%d" % (tab, col, row_idx), [[cell]]))
+
+        if self.dry:
+            print(json.dumps({"ok": True, "dry_run": True, "tab": tab, "row": row_idx,
+                              "changes": [{"field": f, "from": as_text(current.get(f)),
+                                           "to": as_text(v)} for f, v in updates]},
+                             indent=1, ensure_ascii=False))
+            return
+
+        self.write(ranges)
+        heads2 = self.head(tab)
+        last_col = col_letter(len(heads2))
+        got = self.gog(["sheets", "get", self.sid,
+                        "%s!A%d:%s%d" % (tab, row_idx, last_col, row_idx)], readonly=True)
+        got_row = (got.get("values") or [[]])[0]
+        for field, _ in updates:
+            j = heads2.index(field)
+            have = as_text(got_row[j] if j < len(got_row) else "")
+            if sent[field] != have:
+                die("read-back mismatch updating %s %s.%s: sent %r, read %r. NOT confirmed."
+                    % (tab, row_id, field, sent[field], have))
+
+        for field, value in updates:
+            logline({"ts": now_iso(), "event": "changed", "tab": tab, "id": row_id,
+                     "row": row_idx, "field": field, "old": as_text(current.get(field)),
+                     "new": as_text(value), "reason": reason or "", "actor": self.account},
+                    path=CHANGES)
+        print(json.dumps({"ok": True, "tab": tab, "id": row_id, "row": row_idx,
+                          "changed": [{"field": f, "from": as_text(current.get(f)),
+                                       "to": as_text(v)} for f, v in updates],
+                          "verified": True}, indent=1, ensure_ascii=False))
+
+    def log(self, action, object_type, object_id, details):
+        entry = {"ts": now_iso(), "event": "activity", "action": action,
+                 "object_type": object_type, "object_id": object_id or "",
+                 "details": details or "", "actor": self.account}
+        logline(entry, path=CHANGES)
+        print(json.dumps({"ok": True, "logged": entry}, indent=1, ensure_ascii=False))
+
+
+class Opts:
+    """Tiny option bag - the CLI is small enough not to want argparse's ceremony per verb."""
+    pass
+
+
+def parse(argv):
+    opts = Opts()
+    for name in ("type", "currency", "date", "description", "merchant", "category",
+                 "payment_method", "name", "context", "source_ref", "source_file", "source",
+                 "reason", "object_id", "details", "extra_items", "record_id", "to"):
+        setattr(opts, name, None)
+    for name in ("amount", "quantity", "unit_price", "discount", "limit"):
+        setattr(opts, name, None)
+    opts.date_from = opts.date_to = None
+    opts.include_deleted = opts.force = opts.json = False
+
+    positionals, i = [], 0
+    flag_names = {"--type": "type", "--currency": "currency", "--date": "date",
+                  "--description": "description", "--merchant": "merchant",
+                  "--category": "category", "--payment-method": "payment_method",
+                  "--name": "name", "--context": "context", "--source-ref": "source_ref",
+                  "--source-file": "source_file", "--source": "source",
+                  "--reason": "reason", "--object-id": "object_id", "--details": "details",
+                  "--extra-items": "extra_items", "--record-id": "record_id",
+                  "--amount": "amount", "--quantity": "quantity", "--unit-price": "unit_price",
+                  "--discount": "discount", "--limit": "limit",
+                  "--from": "date_from", "--to": "date_to", "--alias": "alias"}
+    while i < len(argv):
+        a = argv[i]
+        if a in flag_names:
+            if i + 1 >= len(argv):
+                die("%s needs a value" % a)
+            setattr(opts, flag_names[a], argv[i + 1])
+            if a == "--to":
+                # `--to` is a date bound for `read` and a canonical name for `merchant`;
+                # each verb reads the one it needs, so both fields are filled.
+                opts.to = argv[i + 1]
+            i += 2
+        elif a == "--include-deleted":
+            opts.include_deleted = True
+            i += 1
+        elif a == "--force":
+            opts.force = True
+            i += 1
+        elif a == "--json":
+            opts.json = True
+            i += 1
+        elif a in ("--dry-run", "-n"):
+            opts.dry = True
+            i += 1
+        elif a.startswith("--"):
+            die("unknown option %s" % a)
+        else:
+            positionals.append(a)
+            i += 1
+    if opts.limit:
+        try:
+            opts.limit = int(opts.limit)
+        except ValueError:
+            die("--limit must be a number, got %r" % opts.limit)
+    return opts, positionals
+
+
+def main():
+    opts, args = parse(sys.argv[1:])
+    if not args:
+        print(__doc__)
+        sys.exit(2)
+    verb = args[0]
+    opts.dry = getattr(opts, "dry", False)
+    fin = Fin(dry=opts.dry)
+
+    if verb == "read":
+        if len(args) < 2:
+            die("fin read needs a tab")
+        fin.read(resolve_tab(args[1]), opts)
+    elif verb == "summary":
+        fin.summary(opts)
+    elif verb == "record":
+        fin.record(opts)
+    elif verb == "update":
+        if len(args) < 3:
+            die("fin update needs <tab> <id> field=value...")
+        fin.update(args[1], args[2], args[3:], opts.reason)
+    elif verb == "merchant":
+        if len(args) < 2:
+            die("fin merchant needs an action: list, add, alias, rename")
+        fin.merchant_cmd(args[1].lower(), args[2:], opts)
+    elif verb == "log":
+        if len(args) < 3:
+            die("fin log needs <action> <object_type>")
+        fin.log(args[1], args[2], opts.object_id, opts.details)
+    elif verb in ("delete", "rm", "remove"):
+        die("there is no delete verb. Hide a row with: "
+            "fin update items <id> is_deleted=TRUE --reason '...'")
+    else:
+        die("unknown verb %r" % verb)
+
+
+if __name__ == "__main__":
+    main()

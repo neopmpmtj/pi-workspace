@@ -1,6 +1,6 @@
 # Pi State Summary
 
-> *Last updated: 2026-11-25*
+> *Last updated: 2026-12-20*
 > *Living document — this git tree (`~/.pi` → `neopmpmtj/pi-workspace`), not history.*
 
 ---
@@ -31,6 +31,7 @@ They overlap. They are allowed to differ.
 - **lan-agent** is roster-only (own repo, gitignored here).
 - **template-new-agent** is `"publish": false` — on neither list.
 - image-describer, web-master, tasks-agent, plan-manager, sm-google-workspace and audio-creator are on both.
+- **financials** is roster-only (no row in `control/agents.ts`); its invoice intake timer runs on the VPS.
 - **keep-agent** and **keep-cli** were removed on 2026-11-07 and must not be restored. Port `:8790` is unused.
 
 Adding a sibling: `fetch:publications`, then a row in `control/agents.ts` if it should appear on `:8786`.
@@ -64,6 +65,7 @@ Gates in `config.json`: `modeSwitch`, `lessThanInputWords`, `inputContainsPath` 
 | plan-manager | `agent-plan-manager/plan-manager` | `pi-plan-manager` | none; deterministic `/plan` verbs over a machine-local `plans/plans.sqlite` + append-only `journal.jsonl`; its prompt gets the open-plan block at every run start |
 | sm-google-workspace | `agent-gog-workspace-agents/sm-google-workspace/sm-google-workspace` | `pi-sm-google-workspace` | none |
 | audio-creator | `agent-audio-creator/audio-creator` | `pi-audio-creator` | none (no dashboard); renders WAV cues through `apps-scripts/make-tone-ding` |
+| financials | `agent-financials/financials` | `pi-financials` | none; money recorder in the Financials Sheet via `bin/fin`; invoice intake timer `financials-invoices.timer` (VPS) |
 | template-new-agent | `agent-template-new-agent/template-new-agent` | `pi-template-new-agent` (seed, not a live sibling) | default `:8792` if you run it |
 | lan-agent | `agent-lan-agent/lan-agent` (not in this git) | `pi-lan-agent` | none |
 
@@ -160,12 +162,12 @@ Git submodules under `agent/skills/`: `agent-replica-adapt`, `pi-prompt-dump`, `
 - **scripts/** (repo root) — host-identity and sync tooling: `check-host-parity.sh`,
   `sync-hosts.sh`, `pre-sync.sh`, `fingerprint.sh`, `publish-fingerprint.sh`,
   `parity-alert.sh`, `backup-host-state.sh`, `update-pi-both-hosts.sh`, `env.sh`
-  (single source for the nvm node path), plus `scripts/systemd/pi-host-backup.*` and
-  `pi-parity-check.*`
+  (single source for the nvm node path), plus `scripts/systemd/pi-host-backup.*`,
+  `pi-parity-check.*` and `financials-invoices.*`
 - **agent/scripts/** — agent-side jobs: gog token keepalive, DeepSeek monitors, speech/wakeword,
   `gog-cousin-joe/` (Cousin Joe Mapa automation via `gog-cousin-joe-auto.timer`) and
   `gog-inbox-digest.py` (twice-daily read-only digest to Telegram via `gog-inbox-digest.timer`) and
-  `gog-sender-screen.py` (new unknown sender ask, every 4 h via `gog-sender-screen.timer`); map in `docs/SCRIPTS.md`
+  `gog-sender-screen.py` (new unknown sender ask, every 4 h via `gog-sender-screen.timer`); the `financials` sibling owns `bin/fin` + `bin/invoices` in `agent-financials/financials/` (invoice timer `financials-invoices.timer`); map in `docs/SCRIPTS.md`
 - **.githooks/** — `post-merge`: initialises missing submodules and reinstalls
   `agent/` + `agent/npm/` only when their locks arrive. Active via
   `git config core.hooksPath .githooks` on both hosts

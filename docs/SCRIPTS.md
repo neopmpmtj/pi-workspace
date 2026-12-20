@@ -30,6 +30,7 @@ put shared helpers in `scripts/lib/`, and never leave a helper executable-by-acc
 | `systemd/gog-cousin-joe-auto.service` + `systemd/gog-cousin-joe-auto.timer` | Cousin Joe "Mapa de Fornecedores" auto-processor (script in `agent/scripts/gog-cousin-joe/`); every 15 min | copied to `~/.config/systemd/user` (VPS, enabled) |
 | `systemd/gog-inbox-digest.service` + `systemd/gog-inbox-digest.timer` | Read-only Gmail inbox digest to Telegram, twice daily 08:30 + 18:00 Europe/Lisbon | copied to `~/.config/systemd/user` (VPS, enabled) |
 | `systemd/gog-sender-screen.service` + `systemd/gog-sender-screen.timer` | New unknown sender watcher (`in:inbox newer_than:1d`), asks block / keep on Telegram, every 4 hours | copied to `~/.config/systemd/user` (VPS, enabled) |
+| `systemd/financials-invoices.service` + `systemd/financials-invoices.timer` | Gmail invoice intake for the Financials Sheet via the financials sibling's `bin/invoices scan` (`~/.pi/agent-financials/financials`), every 15 min, Telegram notify on record; runbook `agent/docs/runbooks/financials.md` | copied to `~/.config/systemd/user` (VPS, enabled) |
 | `protected-paths.txt` | **data, not a script**: what `/archive` must refuse | `agent/src/protected-paths.ts` |
 | `check-registers.sh` | fails when a script or runbook is missing from its register | run by hand, `sync-hosts.sh check` |
 | `host-sudo-mode.sh` | `status`/`on`/`off` for passwordless sudo: installs `/etc/sudoers.d/90-pi-agent` (validated with `visudo -cf` first), parks the rule on `off` | run by hand; see `agent/docs/runbooks/agent-sudo-passwordless.md` |
@@ -88,7 +89,7 @@ Each skill owns its helpers (e.g. `agent-creator/scripts/scaffold.ts`,
 | `pi` | both | main entry: `.env`, node pin, model defaults, `pre-sync.sh` |
 | `pi-cos-orchestrator-agent` | VPS | service launcher used by `pi-vps-agent.service` |
 | `pi-config` | both | control-plane CLI (gates, modes, phrases, agent settings) |
-| `pi-web-master`, `pi-tasks-agent`, `pi-image-describer`, `pi-sm-google-workspace` | both | sibling launchers |
+| `pi-web-master`, `pi-tasks-agent`, `pi-image-describer`, `pi-sm-google-workspace`, `pi-financials` | both | sibling launchers (financials is roster-only; invoice timer is VPS-only) |
 | `pi-lan-agent`, `pi-explore-discover-pi` | laptop only | laptop-exclusive siblings |
 | `make-tone-ding` | both | runs `apps-scripts/make-tone-ding/make-tone-ding.py` with the same python; settings come from its `.config.py` |
 

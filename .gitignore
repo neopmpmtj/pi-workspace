@@ -36,6 +36,9 @@ package-lock.json
 
 # ── Compiled assets & virtualenvs ──────────────────────────────────
 bin/
+# the financials sibling's CLI scripts are source, not build output
+!agent-financials/financials/bin/
+!agent-financials/financials/bin/*
 *.pyc
 __pycache__/
 *.egg-info/
@@ -94,6 +97,12 @@ agent-image-describer/image-describer/settings.json
 agent-audio-creator/audio-creator/settings.json
 agent-template-new-agent/template-new-agent/settings.json
 agent-plan-manager/plan-manager/settings.json
+agent-financials/financials/settings.json
+# financials sibling runtime state — invoice dedup/held state, receipt evidence and temp renders
+# are written by the VPS timer, never shared between hosts
+agent-financials/financials/state/
+agent-financials/financials/files/
+agent-financials/financials/tmp/
 # plan store — machine-local by the user's decision (2026-12-06): no database travels in git
 agent-plan-manager/plan-manager/plans/
 #

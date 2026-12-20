@@ -1,0 +1,123 @@
+{
+  "project": "financials",
+  "account": "neopmpmtj@gmail.com",
+  "spreadsheet_id": "1DoR-yCeDKj8xFEN5MGQlTucg8QVtx8hD8whDNwICr-M",
+  "spreadsheet_url": "https://docs.google.com/spreadsheets/d/1DoR-yCeDKj8xFEN5MGQlTucg8QVtx8hD8whDNwICr-M/edit",
+  "drive_folder": {
+    "name": "Financials",
+    "id": "1yJhtigf_mZXrR_LdoxSkATDwXuPkxM5s"
+  },
+  "tabs": [
+    "financial_records",
+    "financial_items",
+    "parameters"
+  ],
+  "head_row_frozen": true,
+  "created_at": "2026-10-15",
+  "migrated_at": "2026-10-15",
+  "row_counts": {
+    "financial_records": 87,
+    "financial_items": 532
+  },
+  "migration_script": "archive only (~/.pi.archived-20261102/dot-pi/financials/bin/migrate-voicediary-finance.py); one-shot, already run, not installed here",
+  "migration_log": "~/.pi/agent-financials/financials/logs/migrate-voicediary-finance.jsonl",
+  "wrapper": {
+    "path": "~/.pi/agent-financials/financials/bin/fin",
+    "verbs": [
+      "read",
+      "record",
+      "update",
+      "summary",
+      "merchant",
+      "log"
+    ],
+    "no_delete": true,
+    "call_log": "~/.pi/agent-financials/financials/logs/fin.jsonl",
+    "change_trail": "~/.pi/agent-financials/financials/logs/changes.jsonl",
+    "id_prefixes": {
+      "financial_records": "fr",
+      "financial_items": "fn"
+    },
+    "reason_required_items": [
+      "amount",
+      "type",
+      "currency",
+      "transaction_date",
+      "quantity",
+      "unit_price",
+      "discount",
+      "is_deleted"
+    ],
+    "next_ids": {
+      "financial_records": "fr-091",
+      "financial_items": "fn-536"
+    },
+    "merchant_list": {
+      "stored_in": "parameters",
+      "canonical_key": "merchant",
+      "alias_key": "merchant_alias",
+      "count": 8,
+      "aliases": 1,
+      "actions": [
+        "list",
+        "add",
+        "alias",
+        "rename"
+      ],
+      "normalising": "case, accents, punctuation and spacing are ignored when matching"
+    }
+  },
+  "agent": "~/.pi/agent-financials/financials/AGENTS.md",
+  "plan": "~/.pi/agent-financials/financials/docs/enhancements/financials-sheet-write-path.md",
+  "local_export": "~/.pi/agent-financials/financials/export/ (3 CSVs + voicediary-finance.sql, a restorable pg_dump of the 3 tables)",
+  "source_of_truth_today": "voicediary_db (PostgreSQL, 127.0.0.1:5432) - tables financial_parser_financialrecord, financial_parser_financialitem, financial_parser_hypermarketlineitem",
+  "notes": [
+    "One-shot migration from voicediary_db ran 2026-10-15 and verified: 87 records, 532 items, per-currency totals exact (EUR 498, USD 28, AOA 6), soft-deletes preserved (13 records, 3 items).",
+    "financial_records mirrors financial_parser_financialrecord minus llm_response (dropped as model scratch).",
+    "financial_items merges financial_parser_financialitem and financial_parser_hypermarketlineitem - they were 1:1 duplicates for supermarket receipts (525 receipt items, 7 expense items). item_data was dropped; its only real content (quantity, unit_price, discount) became columns. source says receipt or expense.",
+    "source_ref and source_filename on financial_records carry the hypermarket table's two unique fields (gmail message id, PDF filename); both are constant per record.",
+    "id is a short id (fr-001, fn-001); legacy_id holds the original UUID, so every row is still traceable to the database.",
+    "parameters holds the currency list and the category vocabulary, so neither is free text.",
+    "Deliberately absent: llm_response, item_data, and a separate receipt_lines tab.",
+    "The database is never written to by the migration - SELECT only. It can be decommissioned; the Sheet plus ~/.pi/agent-financials/financials/export/ are the surviving copies.",
+    "No writer existed until 2026-10-15; the wrapper `fin` + the agent `financials-agent` were built that day from the approved plan in docs/enhancements/.",
+    "Direction is carried by `type` (expense|income); `amount` is always positive. The column already existed in the source schema with those two choices.",
+    "Every fin write is read back cell by cell and compared; a mismatch is a hard failure. Rows are hidden with is_deleted=TRUE and a reason, never erased - no delete verb exists.",
+    "Two smoke-test rows (fr-088/fr-089 and their items fn-533/fn-534, 0.01 and 0.02 EUR) were created and hidden on 2026-10-15 to prove the write path. They are hidden, not removed.",
+    "Merchant list lives in parameters (one row per canonical name, one row per known variant). The wrapper canonicalises every --merchant through it and adds genuinely new names itself; `fin merchant rename` rewrites all rows using an old name and requires --reason.",
+    "Invoice intake ENABLED 2026-10-15: timer financials-invoices.timer every 15 min, Pingo Doce sender allowlisted, start line 2026-10-15. First real invoice recorded as fr-092 (4 items, EUR 9.73), labelled and archived. Dedup is content-addressed because Gmail attachment ids change on every fetch.",
+    "2026-12-20: restored as the sibling agent financials at ~/.pi/agent-financials/financials after the 2026-11-02 archive; script paths now resolve from the sibling home, logs live under it, notifications go through bin/notify, and financials-invoices.timer runs from ~/.pi/scripts/systemd on the VPS."
+  ],
+  "invoice_pipeline": {
+    "script": "~/.pi/agent-financials/financials/bin/invoices",
+    "verbs": [
+      "scan",
+      "senders",
+      "allow",
+      "block",
+      "hold",
+      "extract"
+    ],
+    "state": "~/.pi/agent-financials/financials/state/invoices.json",
+    "log": "~/.pi/agent-financials/financials/logs/invoices.jsonl",
+    "plan": "~/.pi/agent-financials/financials/docs/enhancements/invoice-intake-pipeline.md",
+    "primary_model": "deepseek-flash",
+    "second_opinion": "openai gpt-4o (unavailable until the account is topped up)",
+    "rasteriser": "pypdfium2 5.14.0 (installed 2026-10-15, pip --break-system-packages)",
+    "label": "Financials/Invoices",
+    "sender_lists": [
+      "sender_allow",
+      "sender_block",
+      "sender_pending"
+    ],
+    "status": "ENABLED 2026-10-15 - timer every 15 min",
+    "timer": "financials-invoices.timer",
+    "since": "2026-10-15",
+    "dedup": "source_ref = <message id>#<sha1(attachment bytes)[:16]>; state keyed on message+filename",
+    "senders_allowed": [
+      "facturaelectronica@pingodoce.pt"
+    ],
+    "notifies_on_record": true
+  },
+  "sibling_home": "~/.pi/agent-financials/financials"
+}

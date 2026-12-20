@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# notify — post one Telegram message to the paired chat for the financials sibling.
+#
+# Usage:   notify "message text"
+#          notify --check          # validate token + chat id resolution, send nothing
+#
+# Decoupled: reads the bot token from ~/.pi/agent-financials/.env and the chat id from
+# ~/.pi/agent/telegram.json. Needs no running Pi, no tmux, no OpenClaw.
+set -euo pipefail
+
+ENV_FILE="$HOME/.pi/agent-financials/.env"
+CFG_FILE="$HOME/.pi/agent/telegram.json"
+
+[[ -f "$ENV_FILE" ]] || { echo "notify: missing $ENV_FILE" >&2; exit 1; }
+[[ -f "$CFG_FILE" ]] || { echo "notify: missing $CFG_FILE" >&2; exit 1; }
+
+set -a
+# shellcheck disable=SC1090
+. "$ENV_FILE"
+set +a
+
+[[ -n "${TELEGRAM_BOT_TOKEN:-}" ]] || { echo "notify: TELEGRAM_BOT_TOKEN not set" >&2; exit 1; }
+
+CHAT_ID="$(python3 -c "
+import json
+d=json.load(open('$CFG_FILE'))
+print(d['profiles']['default']['allowedUserId'])
+")" || { echo "notify: cannot read chat id from $CFG_FILE" >&2; exit 1; }
+
+if [[ "${1:---check}" == "--check" ]]; then
+  curl -sS --max-time 20 "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getMe" \
+    | python3 -c "import json,sys;d=json.load(sys.stdin);print('token OK, bot @'+d['result']['username'] if d.get('ok') else 'ERROR '+str(d))"
+  echo "chat id resolved: ${CHAT_ID:0:3}… (len ${#CHAT_ID})"
+  exit 0
+fi
+
+[[ $# -ge 1 ]] || { echo "notify: no message given" >&2; exit 1; }
+
+TMP=$(mktemp) || exit 1
+trap 'rm -f "$TMP"' EXIT
+curl -sS --max-time 30 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+  --data-urlencode "chat_id=${CHAT_ID}" \
+  --data-urlencode "text=$1" \
+  -o "$TMP" -w 'notify: HTTP %{http_code}\n'
+python3 -c "
+import json
+d=json.load(open('$TMP'))
+print('notify:', 'delivered' if d.get('ok') else 'FAILED '+str(d)[:200])
+" || true

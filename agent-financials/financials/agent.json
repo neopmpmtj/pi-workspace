@@ -1,0 +1,28 @@
+{
+  "name": "financials",
+  "launcher": "pi-financials",
+  "defaultPrompt": "<money statement or question>",
+  "call": "<money statement or question>",
+  "purpose": "Personal money recorder \u2014 records spending and income in the Financials Google Sheet from plain language via bin/fin, answers totals/balances/spend history, and runs Gmail invoice intake (15-minute timer). Writes only through bin/fin (no delete; corrections need a reason); photographs go through bin/invoices photo.",
+  "contract": "~/.pi/agent-financials/financials/docs/CALLING.md",
+  "commands": [
+    {
+      "name": "/ask",
+      "description": "One request, no chat turn: /ask \"question\". /ask --help lists the flags."
+    },
+    {
+      "name": "/usage",
+      "description": "Tokens and cost: /usage \u00b7 /usage --all \u00b7 /usage --session \u00b7 /usage <runId>"
+    }
+  ],
+  "tools": [
+    {
+      "name": "read",
+      "description": "read tool"
+    },
+    {
+      "name": "bash",
+      "description": "bash tool"
+    }
+  ]
+}

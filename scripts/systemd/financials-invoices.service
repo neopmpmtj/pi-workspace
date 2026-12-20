@@ -1,0 +1,33 @@
+# financials-invoices.service — one shot, started by financials-invoices.timer (every 15 min).
+#
+# Gmail invoice intake for the Financials Sheet through the financials sibling's
+# bin/invoices scan: PDFs from allowlisted senders, records via fin, labels/archives the
+# email and notifies on Telegram. The script loads its own sibling .env
+# (~/.pi/agent-financials/.env: gog keyring, DeepSeek key, Telegram token).
+#
+# Install (VPS only — one scanner per mailbox):
+#   cp ~/.pi/scripts/systemd/financials-invoices.{service,timer} ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now financials-invoices.timer
+#
+# Try once by hand (reads only, writes nothing):
+#   ~/.pi/agent-financials/financials/bin/invoices scan --dry-run
+#
+# Catch-up after a gap (the 30-day clamp is lifted by an explicit --since):
+#   ~/.pi/agent-financials/financials/bin/invoices scan --since 2026-11-01
+#
+# Uninstall:
+#   systemctl --user disable --now financials-invoices.timer
+#   rm ~/.config/systemd/user/financials-invoices.{service,timer}
+
+[Unit]
+Description=Financials — invoice intake from Gmail
+Documentation=file:///home/pmpmt/.pi/agent-financials/financials/docs/enhancements/invoice-intake-pipeline.md
+
+[Service]
+Type=oneshot
+Nice=10
+WorkingDirectory=/home/pmpmt/.pi/agent-financials/financials
+# systemd --user does not inherit a login-shell PATH; `gog` lives in ~/.pi/agent/bin.
+Environment=PATH=/home/pmpmt/.pi/agent/bin:/home/pmpmt/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/pmpmt/.pi/agent-financials/financials/bin/invoices scan

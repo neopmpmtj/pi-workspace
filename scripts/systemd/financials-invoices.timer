@@ -1,0 +1,13 @@
+# financials-invoices.timer — every 15 minutes, VPS only (one scanner per mailbox).
+
+[Unit]
+Description=Financials — invoice intake every 15 minutes
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+AccuracySec=30s
+Unit=financials-invoices.service
+
+[Install]
+WantedBy=timers.target
