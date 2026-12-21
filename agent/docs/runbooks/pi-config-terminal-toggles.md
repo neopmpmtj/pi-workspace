@@ -10,7 +10,7 @@ Written 2026-11-07, after the identity/config features landed as commits `639612
 | Web | `http://127.0.0.1:8786/settings` (`~/.pi/control/server.ts` + `public/`) | every gate in `config.json`, `inputPhrase`, `promptBuild`, each agent's `settings.json` / `default-model.json`, dashboard start/stop |
 | HTTP API | `GET /api/settings`, `PUT /api/settings/gates/<name>`, `PUT /api/settings/input-phrase`, `PUT /api/settings/prompt-build`, `PUT /api/settings/agents/<id>` | same, scriptable with `curl` **but only while the server runs** |
 | Validation | `~/.pi/control/store.ts` — `writeGate`, `writeInputPhrase`, `writePromptBuild`, `writeAgentSettings` | rejects bad values before a file is replaced; writes are temp-file + `rename` |
-| Slash commands | `/ask`, `/usage`, `/cron`, `/archive`, `/sync`, `/reminders`, `/reminder-done`, `/reminder-undo`, `/calendar-undo`, `/jev-wrong`, `/commit` | **no** config toggles — none of the above values |
+| Slash commands | `/ask`, `/usage`, `/cron`, `/archive`, `/sync`, `/calendar-undo`, `/jev-wrong`, `/commit` | **no** config toggles — none of the above values |
 
 So before this runbook there was **no terminal path** at all: the only ways to flip a gate were
 the browser, a `curl` against the running server, or hand-editing JSON (which silently does the

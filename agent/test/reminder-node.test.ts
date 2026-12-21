@@ -5,7 +5,6 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import {
   formatDue,
-  formatReminderTable,
   isReminderUnsure,
   parseReminderOutput,
   reminderContextBlock,
@@ -13,7 +12,6 @@ import {
   reminderOutcomeLines,
   reminderTelegramReply,
   reminderTraceLines,
-  runReminderCommand,
   runReminderNode,
 } from "../src/reminder-node.ts";
 import { readReminderNode } from "../src/global-config.ts";
@@ -151,7 +149,7 @@ describe("unsure verdicts", () => {
 
   it("lists what is still pending when a done matched nothing", () => {
     const block = reminderHintBlock(parseReminderOutput(NO_MATCH));
-    assert.match(block, /\/reminder-done <id>/);
+    assert.match(block, /Ask which one/);
     assert.match(block, /pending r-20261105-ab12: Buy milk/);
   });
 
@@ -163,14 +161,14 @@ describe("unsure verdicts", () => {
 });
 
 describe("write switch config", () => {
-  it("reads writer store|tasks|off, and maps leftover writes: false to off", async () => {
+  it("reads writer tasks|off, maps a retired store to tasks, and leftover writes: false to off", async () => {
     await withGroupedRoot(async (env, configFile) => {
       assert.equal(await readReminderNode(env), null);
       await writeFile(configFile, JSON.stringify({ reminderNode: { enabled: true } }), "utf8");
-      assert.deepEqual(await readReminderNode(env), { print: true, route: true, writer: "store" });
+      assert.deepEqual(await readReminderNode(env), { print: true, route: true, writer: "tasks" });
       await writeFile(configFile, JSON.stringify({ reminderNode: { enabled: true, writes: false, mode: "dry" } }), "utf8");
       assert.deepEqual(await readReminderNode(env), { print: true, route: false, writer: "off" });
-      await writeFile(configFile, JSON.stringify({ reminderNode: { enabled: true, writer: "tasks" } }), "utf8");
+      await writeFile(configFile, JSON.stringify({ reminderNode: { enabled: true, writer: "store" } }), "utf8");
       assert.equal((await readReminderNode(env))?.writer, "tasks");
       await writeFile(configFile, JSON.stringify({ reminderNode: { enabled: true, writer: "keep" } }), "utf8");
       assert.equal((await readReminderNode(env))?.writer, "off");
@@ -182,12 +180,6 @@ describe("table", () => {
   it("formats due times in Lisbon", () => {
     assert.equal(formatDue("2026-07-06T05:00:00Z"), "Mon 06 Jul 06:00");
     assert.equal(formatDue(null), "?");
-  });
-
-  it("prints one line per reminder", () => {
-    const text = formatReminderTable([{ id: "r-20261105-ab12", title: "Buy milk", due: "2026-11-06T06:00:00+00:00", status: "pending" }]);
-    assert.match(text.split("\n")[1], /^r-20261105-ab12 +pending +Fri 06 Nov 06:00 +Buy milk$/);
-    assert.equal(formatReminderTable([]), "no reminders");
   });
 });
 
@@ -228,17 +220,5 @@ describe("running the node", () => {
     const tasksArgv = await readFile(seen, "utf8");
     assert.match(tasksArgv, /--writer tasks/);
     assert.doesNotMatch(tasksArgv, /--no-writes/);
-    await runReminderNode("Remind me to buy milk", { script, writer: "store" });
-    const storeArgv = await readFile(seen, "utf8");
-    assert.match(storeArgv, /--writer store/);
-    assert.doesNotMatch(storeArgv, /--no-writes/);
-  });
-
-  it("runs a table command and returns its JSON", async () => {
-    const script = path.join(dir, "list.py");
-    await writeFile(script, `import json\nprint(json.dumps([{"id": "r-1", "status": "pending"}]))\n`, "utf8");
-    const result = await runReminderCommand(["--list"], { script });
-    assert.equal(result.ok, true);
-    assert.deepEqual(result.ok && result.value, [{ id: "r-1", status: "pending" }]);
   });
 });

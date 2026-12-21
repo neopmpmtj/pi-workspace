@@ -37,7 +37,6 @@ is harmless.
 | `~/.pi/agent/model-rates.json`, `models-store.json`, `default-model.json` | cost card, model catalog cache, per-host model choice |
 | `~/.pi/config.json`, `input-phrase-config.json`, `prompt_build_config.py` | active mode/phrase and gate values |
 | `~/.pi/cron/jobs.json` | scheduled jobs |
-| `~/.pi/decision-nodes/reminder/reminders.jsonl` | per-host reminder history |
 | `~/.pi/agent/logs/ledger.sqlite` | `/usage` and the dashboard history |
 | `~/.pi/agent/sessions/` | past conversations |
 | `~/.pi/.gitignore`, `~/.pi/.githooks/post-merge` | the per-host rules and the pull hook (recoverable from git) |

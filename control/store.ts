@@ -213,7 +213,7 @@ export async function writeGate(name: string, incoming: unknown, root = PI_ROOT)
     next[key] = coerceLike(key, record[key], value, name);
   }
   if (name === "reminderNode") {
-    if (next.writer !== "store" && next.writer !== "tasks" && next.writer !== "off") {
+    if (next.writer !== "tasks" && next.writer !== "off") {
       next.writer = writerFromRecord(record);
     }
     delete next.writes;
@@ -383,10 +383,11 @@ function reminderNodeFields(record: Record<string, unknown>): Record<string, unk
 
 function writerFromRecord(record: Record<string, unknown>): string {
   const named = record.writer;
-  if (named === "store" || named === "tasks" || named === "off") return named;
+  if (named === "tasks" || named === "off") return named;
+  if (named === "store") return "tasks";   // retired 2026-12-21: Google Tasks is the one table
   if (typeof named === "string" && named.trim() !== "") return "off";
   if (record.writes === false) return "off";
-  return "store";
+  return "tasks";
 }
 
 function fieldView(key: string, value: unknown): FieldView {
@@ -526,8 +527,8 @@ function answerOf(value: unknown): string {
 }
 
 function writerOf(value: unknown): string {
-  if (value !== "store" && value !== "tasks" && value !== "off") {
-    throw new SettingsError("writer must be store, tasks, or off.");
+  if (value !== "tasks" && value !== "off") {
+    throw new SettingsError("writer must be tasks or off.");
   }
   return value;
 }

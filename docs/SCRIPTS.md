@@ -62,6 +62,7 @@ put shared helpers in `scripts/lib/`, and never leave a helper executable-by-acc
 | `wakeword/wakewordctl` | **the one control seam** for the listener: `on`/`off` (persist `enabled`) · `start`/`stop` · `stop-if-owner` · `restart` · `status` · `test`; owns the pidfile and log |
 | `wakeword/tone1.wav` | the detection cue played by `/wakeword test` and by `extensions/wakeword.ts` |
 | `fruit_portrait_svg.py`, `photo_trace_svg.py` | SVG tracing helpers for the svg-photo-convert skill |
+| `capture.ts` | **the written-request intake**: `note` / `task` / `reminder` / `event` — always appends a plan-manager journal entry (kind + ref) then the destination (Google Tasks list Reminders, a 15-min calendar event, or a free/busy-checked Google Calendar event); `--dry-run`, `--json`; Europe/Lisbon times; runbook `agent/docs/runbooks/plan-manager-journal.md` |
 | `artifacts.ts` | **the artifacts registry**: `save <file> --description "…"` files it under `~/.pi/artifacts/<agent>/<kind>/` and indexes it in the agent's and the root `index.sqlite`; `list` / `agents` / `get` query it. One implementation for `/save-artifact` in every agent. Root override `PI_ARTIFACTS_DIR`. Tests: `agent/test/artifacts.test.ts` |
 
 ## 3. `~/.pi/apps-scripts/` — standalone projects

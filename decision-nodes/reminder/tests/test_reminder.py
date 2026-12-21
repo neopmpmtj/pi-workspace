@@ -21,6 +21,10 @@ import reminder_store as store  # noqa: E402
 ZONE = ZoneInfo(config.TIMEZONE)
 NOW = datetime(2026, 11, 5, 14, 0, tzinfo=ZONE)
 
+# The live default is tasks; the legacy store path stays covered here by pinning the
+# module default, so these tests prove both writers.
+config.WRITER = "store"
+
 
 def won(cls="reminder", band="act", confidence=0.95):
     return {"abstained": False, "winner": {"class": cls, "band": band, "confidence": confidence}}
@@ -52,8 +56,8 @@ class Routing(unittest.TestCase):
 
     def test_writer_tasks_uses_the_tasks_destinations_only(self):
         with mock.patch.object(config, "WRITER", "tasks"):
-            self.assertEqual(config.router(won()), ["do:reminder:tasks"])
-            self.assertEqual(config.router(won("reminder_done")), ["do:reminder:tasks-done"])
+            self.assertEqual(config.router(won()), ["do:reminder:tasks", "do:reminder:calendar", "do:reminder:journal"])
+            self.assertEqual(config.router(won("reminder_done")), ["do:reminder:tasks-done", "do:reminder:journal"])
             self.assertEqual(config.router(won(band="hint")), ["hint:reminder"])
             self.assertEqual(config.router(won("reminder_done", band="hint")), ["hint:reminder_done"])
 
@@ -324,6 +328,53 @@ class TasksWriter(unittest.TestCase):
                 mock.patch.object(config, "_open_tasks", return_value=[]):
             result = config.do_reminder_tasks_done({"utterance": "I bought the milk"})
         self.assertEqual(result["status"], "no-match")
+
+
+class TasksCalendarAndJournal(unittest.TestCase):
+    def setUp(self):
+        self.writer = mock.patch.object(config, "WRITER", "tasks")
+        self.writer.start()
+        self.addCleanup(self.writer.stop)
+
+    def test_the_tasks_writer_also_writes_the_fifteen_minute_event(self):
+        start = datetime.now(ZONE) + timedelta(days=1)
+        row = {"utterance": "remind me to buy milk", "reminder_created":
+               {"title": "Buy milk", "start": start, "confidence": 0.9}}
+        with mock.patch.object(config.calendar_config, "create_event",
+                               return_value={"status": "created", "event": {"id": "E1"}}) as create:
+            result = config.do_reminder_calendar(row)
+        self.assertEqual(result["status"], "created")
+        event = create.call_args.args[0]
+        self.assertEqual(event["summary"], "Reminder: Buy milk")
+        self.assertEqual(event["end"] - event["start"], timedelta(minutes=15))
+
+    def test_the_journal_mirror_records_task_and_event_refs(self):
+        row = {"utterance": "remind me to buy milk", "winner": {"class": "reminder"},
+               "routes": [{"destination": "do:reminder:tasks", "status": "created", "task": {"id": "T9"}},
+                          {"destination": "do:reminder:calendar", "status": "created", "event": {"id": "E1"}}]}
+        with mock.patch.object(config.calendar_config, "append_journal",
+                               return_value={"ok": True, "note": "Logged reminder"}) as journal:
+            result = config.do_reminder_journal(row)
+        journal.assert_called_once_with("reminder", "remind me to buy milk", "gog-task:T9 gcal:E1",
+                                        actor="reminder-node")
+        self.assertEqual(result["status"], "logged")
+
+    def test_the_journal_mirror_skips_when_nothing_was_created(self):
+        row = {"utterance": "remind me", "winner": {"class": "reminder"},
+               "routes": [{"destination": "do:reminder:tasks", "status": "failed"}]}
+        with mock.patch.object(config.calendar_config, "append_journal") as journal:
+            result = config.do_reminder_journal(row)
+        journal.assert_not_called()
+        self.assertEqual(result["status"], "skipped")
+
+    def test_a_done_message_is_mirrored_as_a_note(self):
+        row = {"utterance": "I bought the milk", "winner": {"class": "reminder_done"},
+               "routes": [{"destination": "do:reminder:tasks-done", "status": "done", "id": "T1"}]}
+        with mock.patch.object(config.calendar_config, "append_journal",
+                               return_value={"ok": True, "note": "Logged"}) as journal:
+            result = config.do_reminder_journal(row)
+        journal.assert_called_once_with("note", "I bought the milk", "gog-task:T1", actor="reminder-node")
+        self.assertEqual(result["status"], "logged")
 
 
 if __name__ == "__main__":

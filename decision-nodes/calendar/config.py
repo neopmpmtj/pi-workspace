@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 import urllib.error
@@ -65,6 +66,10 @@ TIMEZONE = "Europe/Lisbon"
 DEFAULT_MINUTES = 60
 GOG_DRY_RUN = False          # True runs `gog --dry-run`: prints, creates nothing
 
+# The diary mirror: one entry through the plan-manager journal CLI after a write.
+JOURNAL_SCRIPT = "~/.pi/agent-plan-manager/plan-manager/scripts/journal.ts"
+JOURNAL_TIMEOUT_S = 20
+
 
 def _now() -> float:
     return time.time()
@@ -89,7 +94,7 @@ def router(row: dict) -> list:
         return ["hint:calendar"]
     if winner.get("band") != "act":
         return []
-    return ["do:calendar:gog", "do:calendar:create"]
+    return ["do:calendar:gog", "do:calendar:create", "do:calendar:journal"]
 
 
 def hint_calendar(row: dict) -> dict:
@@ -613,8 +618,54 @@ def _post_json(url: str, body: dict, key: str, timeout: int) -> tuple[str, dict]
     return message.get("content") or "", payload.get("usage") or {}
 
 
+def append_journal(kind: str, text: str, ref: str, actor: str = "calendar-node") -> dict:
+    """One diary entry through the plan-manager CLI. Never raises.
+
+    The journal is the base layer: every write the routers make is mirrored there
+    with its kind and a ref (gog-task:<id>, gcal:<id>). A failure here never undoes
+    the write; the caller reports it as its own route result.
+    """
+    script = os.path.expanduser(JOURNAL_SCRIPT)
+    node = shutil.which("node") or os.path.expanduser("~/.nvm/versions/node/v24.21.0/bin/node")
+    env = dict(os.environ)
+    env["PI_PLAN_ACTOR"] = actor
+    command = [node, "--experimental-strip-types", script, "add", text, "--kind", kind]
+    if ref:
+        command += ["--ref", ref]
+    try:
+        proc = subprocess.run(command, capture_output=True, text=True, timeout=JOURNAL_TIMEOUT_S, env=env)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "journal timed out"}
+    except OSError as exc:
+        return {"ok": False, "error": f"journal not runnable: {exc}"}
+    output = (proc.stdout or proc.stderr or "").strip()
+    if proc.returncode != 0:
+        return {"ok": False, "error": output[-300:] or f"exit {proc.returncode}"}
+    return {"ok": True, "note": output.splitlines()[-1][:300] if output else "logged"}
+
+
+def do_calendar_journal(row: dict) -> dict:
+    """After a created event, one diary entry (his words) pointing at the event id."""
+    created = next((r for r in row.get("routes") or []
+                    if r.get("destination") == "do:calendar:create" and r.get("status") == "created"), None)
+    if created is None:
+        return {"destination": "do:calendar:journal", "status": "skipped",
+                "note": "nothing created - no diary entry"}
+    event = created.get("event") or {}
+    event_id = event.get("id") or ""
+    text = (row.get("utterance") or event.get("summary") or "").strip()
+    ref = f"gcal:{event_id}" if event_id else ""
+    logged = append_journal("event", text, ref, actor="calendar-node")
+    if not logged.get("ok"):
+        return {"destination": "do:calendar:journal", "status": "failed",
+                "note": logged.get("error", "journal failed")}
+    return {"destination": "do:calendar:journal", "status": "logged",
+            "note": logged.get("note"), "ref": ref}
+
+
 DESTINATIONS = {
     "hint:calendar": hint_calendar,
     "do:calendar:gog": do_calendar_gog,
     "do:calendar:create": do_calendar_create,
+    "do:calendar:journal": do_calendar_journal,
 }

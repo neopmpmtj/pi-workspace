@@ -339,7 +339,7 @@ describe("a file that cannot be read is skipped, never fatal", () => {
 });
 
 describe("reminderNode.writer", () => {
-  it("writes store, tasks, or off, migrates leftover writes, and rejects keep", async () => {
+  it("writes tasks or off, migrates a retired store to tasks and leftover writes, and rejects keep", async () => {
     const root = await fixture();
     try {
       const file = path.join(root, "config.json");
@@ -348,13 +348,13 @@ describe("reminderNode.writer", () => {
       await writeFile(file, `${JSON.stringify(config, null, 2)}\n`);
 
       const viewed = (await readControlPlane(root)).gates.find((gate) => gate.name === "reminderNode");
-      assert.equal(viewed?.fields.find((field) => field.key === "writer")?.value, "store");
+      assert.equal(viewed?.fields.find((field) => field.key === "writer")?.value, "tasks");
       assert.equal(viewed?.fields.find((field) => field.key === "writes"), undefined);
 
       const before = await readFile(file, "utf8");
       await assert.rejects(
         () => writeGate("reminderNode", { fields: { writer: "keep" } }, root),
-        (error: unknown) => error instanceof SettingsError && /writer must be store, tasks, or off/.test(error.message),
+        (error: unknown) => error instanceof SettingsError && /writer must be tasks or off/.test(error.message),
       );
       assert.equal(await readFile(file, "utf8"), before);
 

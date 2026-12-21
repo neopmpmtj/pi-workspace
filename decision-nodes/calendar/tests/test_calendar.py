@@ -288,8 +288,8 @@ def won(cls="calendar", band="act", confidence=0.95, **extra):
 
 
 class Routing(unittest.TestCase):
-    def test_an_act_win_returns_both_destinations_in_order(self):
-        self.assertEqual(config.router(won()), ["do:calendar:gog", "do:calendar:create"])
+    def test_an_act_win_returns_all_destinations_in_order(self):
+        self.assertEqual(config.router(won()), ["do:calendar:gog", "do:calendar:create", "do:calendar:journal"])
 
     def test_a_hint_win_runs_nothing_but_the_hint(self):
         self.assertEqual(config.router(won(band="hint", confidence=0.7)), ["hint:calendar"])
@@ -311,6 +311,26 @@ class Routing(unittest.TestCase):
         self.assertEqual(result["status"], "hint")
         self.assertIn("0.72", result["note"])
         self.assertIn("about_someone_else", result["note"])
+
+
+class JournalMirror(unittest.TestCase):
+    def test_no_created_route_skips(self):
+        row = {"utterance": "x", "routes": [{"destination": "do:calendar:create", "status": "failed"}]}
+        with mock.patch.object(config, "append_journal") as journal:
+            result = config.do_calendar_journal(row)
+        journal.assert_not_called()
+        self.assertEqual(result["status"], "skipped")
+
+    def test_a_created_event_is_mirrored_with_his_words_and_the_id(self):
+        row = {"utterance": "Lunch at Cafe Nero on Friday at 1pm",
+               "routes": [{"destination": "do:calendar:create", "status": "created",
+                           "event": {"id": "ev1"}}]}
+        with mock.patch.object(config, "append_journal", return_value={"ok": True, "note": "Logged"}) as journal:
+            result = config.do_calendar_journal(row)
+        journal.assert_called_once_with("event", "Lunch at Cafe Nero on Friday at 1pm", "gcal:ev1",
+                                        actor="calendar-node")
+        self.assertEqual(result["status"], "logged")
+        self.assertEqual(result["ref"], "gcal:ev1")
 
 
 class Undo(unittest.TestCase):

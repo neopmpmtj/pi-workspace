@@ -62,8 +62,9 @@ CREATE TABLE IF NOT EXISTS journal (
 CREATE TABLE IF NOT EXISTS entries (
   line_no     INTEGER PRIMARY KEY,
   at          TEXT NOT NULL,
-  kind        TEXT NOT NULL CHECK (kind IN ('in', 'out', 'note')),
+  kind        TEXT NOT NULL CHECK (kind IN ('in', 'out', 'note', 'task', 'reminder', 'event', 'plan')),
   text        TEXT NOT NULL DEFAULT '',
+  ref         TEXT NOT NULL DEFAULT '',
   session_id  TEXT NOT NULL,
   actor       TEXT NOT NULL
 );
@@ -83,7 +84,32 @@ export function openPlanDb(dir: string): DatabaseSync {
   mkdirSync(dir, { recursive: true });
   const db = new DatabaseSync(planDbPath(dir));
   db.exec(SCHEMA);
+  migrateEntries(db);
   return db;
+}
+
+/**
+ * An older database has the three-kind entries table with no ref column. The table is
+ * derived state - entries.jsonl is the durable record - so dropping it is safe: the
+ * next replayEntries() rebuilds every row from the file.
+ */
+function migrateEntries(db: DatabaseSync): void {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'entries'").get() as
+    | { sql?: string }
+    | undefined;
+  const sql = row?.sql ?? "";
+  if (sql.includes("'task'") && /\bref\b/.test(sql)) return;
+  db.exec(`DROP TABLE IF EXISTS entries;
+CREATE TABLE entries (
+  line_no     INTEGER PRIMARY KEY,
+  at          TEXT NOT NULL,
+  kind        TEXT NOT NULL CHECK (kind IN ('in', 'out', 'note', 'task', 'reminder', 'event', 'plan')),
+  text        TEXT NOT NULL DEFAULT '',
+  ref         TEXT NOT NULL DEFAULT '',
+  session_id  TEXT NOT NULL,
+  actor       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS entries_by_at ON entries(at);`);
 }
 
 /** Both the live path and the test suite go through here. */

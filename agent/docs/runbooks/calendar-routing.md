@@ -18,11 +18,13 @@
 1. Every new message is classified by the node's `calendar` class: a match when the
    phrase states the intention to make a calendar entry **or** names a venue **and** a
    date **and** a time.
-2. On a match the router returns two destinations, run in order:
+2. On a match the router returns three destinations, run in order:
    `do:calendar:gog` (resolves the fields, then `gog calendar freebusy` on that window;
-   verdict `FREE`, `BUSY` or `UNKNOWN`) and `do:calendar:create` (chained — refuses
+   verdict `FREE`, `BUSY` or `UNKNOWN`), `do:calendar:create` (chained — refuses
    unless the read said `FREE`, skips if the same title is already in the window, then
-   runs `gog calendar create primary`).
+   runs `gog calendar create primary`), and `do:calendar:journal` (after a created
+   event, one diary entry in the plan-manager journal: kind `event`, your words, ref
+   `gcal:<id>`).
 3. **Writes are immediate** when the slot is free — the policy chosen 2026-11-04. No
    confirmation step. `GOG_DRY_RUN = True` in `config.py`, or `mode: "dry"` in the hook,
    stops the write without touching anything else.
@@ -100,3 +102,4 @@ bot token - decide which pi home owns Telegram before adding it here.
 ## Next
 
 - Attendees, reminders and recurrence are supported by `gog` and unused here.
+- Since 2026-12-21 a created event is mirrored into the diary (`do:calendar:journal`).

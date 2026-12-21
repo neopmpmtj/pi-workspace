@@ -51,7 +51,7 @@ Paths
                                  inputContainsPath/Url/Email{enabled,print},
                                  modeSwitch{enabled,print,answer} (answer: model|hook),
                                  calendarNode{enabled,print,mode} (mode: route|dry),
-                                 reminderNode{enabled,print,mode,writer} (writer: store|tasks|off)
+                                 reminderNode{enabled,print,mode,writer} (writer: tasks|off)
   inputPhrase.enabled            input-phrase-config.json
   inputPhrase.append1
   inputPhrase.<${inputPhraseOptions.join("|")}>.{enabled,allowBlank,phrase}

@@ -39,7 +39,6 @@ CANDIDATES=(
 	".pi/input-phrase-config.json"
 	".pi/prompt_build_config.py"
 	".pi/cron/jobs.json"
-	".pi/decision-nodes/reminder/reminders.jsonl"
 	".pi/agent/logs/ledger.sqlite"
 	".pi/agent-web-master/web-master/settings.json"
 	".pi/agent-web-master/web-master/trust.json"

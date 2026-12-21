@@ -2,7 +2,7 @@
   "name": "cos-orchestrator-agent",
   "launcher": "pi",
   "defaultPrompt": "/usage",
-  "call": "not a delegation target — this home is the main agent",
+  "call": "not a delegation target \u2014 this home is the main agent",
   "purpose": "Chief of staff. Does work with its own tools and delegates to the sibling roster below. This manifest is for discovery only: `npm run fetch:publications` skips its own home, so this agent never appears in the roster it generates.",
   "contract": "~/.pi/agent/AGENTS.md",
   "tools": [
@@ -34,7 +34,7 @@
   "commands": [
     {
       "name": "/usage",
-      "description": "Tokens and cost: /usage · /usage --all · /usage --session · /usage <runId>"
+      "description": "Tokens and cost: /usage \u00b7 /usage --all \u00b7 /usage --session \u00b7 /usage <runId>"
     },
     {
       "name": "/ask",
@@ -50,19 +50,7 @@
     },
     {
       "name": "/archive",
-      "description": "Move a file or folder into the archive: /archive <path> · /archive --undo"
-    },
-    {
-      "name": "/reminders",
-      "description": "List pending reminders: /reminders · /reminders --all"
-    },
-    {
-      "name": "/reminder-done",
-      "description": "Mark a reminder done and delete its future event: /reminder-done <id>"
-    },
-    {
-      "name": "/reminder-undo",
-      "description": "Withdraw the newest pending reminder and delete its future event"
+      "description": "Move a file or folder into the archive: /archive <path> \u00b7 /archive --undo"
     },
     {
       "name": "/calendar-undo",

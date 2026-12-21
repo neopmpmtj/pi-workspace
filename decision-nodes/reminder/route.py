@@ -11,8 +11,8 @@ Same steps as the calendar node, in the same order:
   execute()    call each destination's handler from config.DESTINATIONS
   log()        append metadata to verdicts.jsonl (never the text)
 
-The reminders themselves live in reminders.jsonl (reminder_store.py), which is
-tracked in git; verdicts.jsonl is not.
+The reminders themselves live in Google Tasks (list Reminders), a 15-minute calendar
+event, and the plan-manager diary; verdicts.jsonl is the node's own log, not the data.
 
 FAIL OPEN. No verdict, no routes, exit 2, and the turn happens as usual.
 
@@ -22,10 +22,11 @@ Usage
   route.py --text "..." --json                               one JSON object
   route.py --text "..." --classifier-json payload.json       reuse one classification
   route.py --text "..." --no-writes                          route nothing, write nothing
-  route.py --text "..." --writer store|tasks|off             exclusive writer (default store)
-  route.py --list [--all] [--json]                           the reminders table
-  route.py --done r-20261105-ab12 [--json]                   mark one done
-  route.py --undo [--json]                                   withdraw the newest pending one
+  route.py --text "..." --writer tasks|off                   exclusive writer (default tasks)
+
+The jsonl store table (--list/--done/--undo and the `store` writer) was retired
+2026-12-21: writer tasks is the one reminder table (Google Tasks, list Reminders),
+plus a 15-minute calendar event and a diary entry.
 
 Exit 0 when a verdict was produced (match or not); 2 when none exists.
 """
@@ -41,7 +42,6 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config  # noqa: E402
-import reminder_store as store  # noqa: E402
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 VERDICTS = os.path.join(BASE, "verdicts.jsonl")
@@ -217,30 +217,14 @@ def main() -> int:
     ap.add_argument("--classifier-json", default=None)
     ap.add_argument("--no-writes", action="store_true",
                     help="route and write nothing (same as --writer off / REMINDER_WRITER=off)")
-    ap.add_argument("--writer", choices=["store", "tasks", "off"], default=None,
-                    help="exclusive writer: store (jsonl+calendar), tasks (gog tasks), off")
-    ap.add_argument("--list", action="store_true", help="print the reminders table")
-    ap.add_argument("--all", action="store_true", help="with --list: include done and undone")
-    ap.add_argument("--done", default=None, metavar="ID", help="mark one reminder done")
-    ap.add_argument("--undo", action="store_true", help="withdraw the newest pending reminder")
+    ap.add_argument("--writer", choices=["tasks", "off"], default=None,
+                    help="exclusive writer: tasks (gog tasks + 15-min event + diary), off")
     args = ap.parse_args()
 
     if args.no_writes:
         config.set_writer("off")
     elif args.writer:
         config.set_writer(args.writer)
-
-    if args.list:
-        emit(store.listing(args.all), args.json, print_table)
-        return 0
-    if args.done:
-        result = config.mark_done_by_id(args.done.strip())
-        emit(result, args.json, lambda r: print(f"{r['status']} · {r['note']}"))
-        return 0 if result["status"] in ("done", "unchanged") else 1
-    if args.undo:
-        result = config.undo_last()
-        emit(result, args.json, lambda r: print(f"{r['status']} · {r['note']}"))
-        return 0 if result["status"] in ("undone", "nothing") else 1
 
     raw = sys.stdin.read() if (args.stdin or args.text is None) else args.text
     text = clean(raw)

@@ -4,25 +4,23 @@
 The arbiter in jev-classifier-multi picks one winner per message; this node acts
 when that winner is `reminder` or `reminder_done`.
 
-  do:reminder:log        one cheap model call for the title and the slot, then a
-                         row in reminders.jsonl. No time means 06:00; no date means
-                         the next occurrence of a stated time (today while it is
-                         still ahead, otherwise tomorrow), or tomorrow 06:00 when no
-                         time was stated either. Logged first, so a failed write still leaves
-                         the reminder in the table.
-  do:reminder:calendar   `gog calendar create primary`, 15 minutes, "Reminder: <title>".
-                         No free/busy check: 06:00 is chosen because it is free.
+  (legacy store writer retired 2026-12-21: do:reminder:log / do:reminder:done stay below
+  for the offline store tests only; the CLI and config cannot select them.)
 
-Both store writes, and the done op, sit behind one exclusive writer: store, tasks, or off.
-With it off the node routes nothing at all: reminders.jsonl gains no line, no event is
-written, nothing is closed, and Google Tasks is not touched. JEV still classifies, and the
-harness leaves the turn to the model.
+All writes sit behind one exclusive writer: tasks or off. With it off the node routes
+nothing at all: no Google Task, no event, no diary entry, nothing closed. JEV still
+classifies, and the harness leaves the turn to the model.
   do:reminder:done       one cheap model call picks which pending reminder the message
                          closes. Nothing changes unless it names a pending id with
                          confidence >= DONE_MIN_CONFIDENCE. A future event is deleted.
   do:reminder:tasks      writer tasks: parsed title and due -> `gog tasks add` on the
-                         Reminders list. No jsonl, no calendar event.
+                         Reminders list.
   do:reminder:tasks-done writer tasks: match an open task on that list, then `gog tasks done`.
+  do:reminder:calendar   `gog calendar create primary`, 15 minutes, "Reminder: <title>".
+                         In tasks mode it runs after the task, so a timed reminder has a
+                         real timed alert.
+  do:reminder:journal    one diary entry (plan-manager journal) after the write, with the
+                         task id and event id as its ref.
   hint:reminder          the unsure band: nothing runs, the model asks first.
   hint:reminder_done
 
@@ -54,11 +52,11 @@ EXTRACT_MIN_CONFIDENCE = 0.5
 DONE_MIN_CONFIDENCE = 0.7
 GOG_DRY_RUN = False          # True runs `gog --dry-run` for create and delete
 
-# One exclusive writer. store = reminders.jsonl + calendar; tasks = gog tasks on the
-# Reminders list; off = classify only. REMINDER_WRITER wins; REMINDER_WRITES=0 still
-# means off (`route.py --no-writes` / a missing writer). A hand run with no flag stays
-# on store, so the shell does not follow config.json.
-_WRITERS = ("store", "tasks", "off")
+# One exclusive writer. tasks = gog tasks on the Reminders list (+ 15-min event + diary);
+# off = classify only. The jsonl store writer was retired 2026-12-21 (writer: tasks is
+# the one to-do table). REMINDER_WRITER wins; REMINDER_WRITES=0 still means off
+# (`route.py --no-writes`). A hand run with no flag follows the tasks writer.
+_WRITERS = ("tasks", "off")
 TASKS_LIST_TITLE = "Reminders"
 
 
@@ -68,7 +66,7 @@ def _writer_from_env() -> str:
         return named.strip().lower()
     if os.environ.get("REMINDER_WRITES", "1").strip().lower() in ("0", "false", "off", "no"):
         return "off"
-    return "store"
+    return "tasks"
 
 
 WRITER = _writer_from_env()
@@ -109,11 +107,12 @@ def router(row: dict) -> list:
     kind, band = winner.get("class"), winner.get("band")
     if kind == "reminder_done":
         if band == "act":
-            return ["do:reminder:done"] if WRITER == "store" else ["do:reminder:tasks-done"]
+            return ["do:reminder:done"] if WRITER == "store" else ["do:reminder:tasks-done", "do:reminder:journal"]
         return ["hint:reminder_done"] if band == "hint" else []
     if kind == "reminder":
         if band == "act":
-            return ["do:reminder:log", "do:reminder:calendar"] if WRITER == "store" else ["do:reminder:tasks"]
+            return ["do:reminder:log", "do:reminder:calendar"] if WRITER == "store" else [
+                "do:reminder:tasks", "do:reminder:calendar", "do:reminder:journal"]
         return ["hint:reminder"] if band == "hint" else []
     return []
 
@@ -153,10 +152,13 @@ def do_reminder_log(row: dict) -> dict:
 
 
 def do_reminder_calendar(row: dict) -> dict:
-    if WRITER != "store":
+    if WRITER == "store":
+        reminder = row.get("logged")
+    elif WRITER == "tasks":
+        reminder = row.get("reminder_created")
+    else:
         return {"destination": "do:reminder:calendar", "status": "skipped",
                 "note": f"writer {WRITER} - no event written"}
-    reminder = row.get("logged")
     if not isinstance(reminder, dict):
         return {"destination": "do:reminder:calendar", "status": "skipped",
                 "note": "nothing logged - no event written"}
@@ -170,7 +172,7 @@ def do_reminder_calendar(row: dict) -> dict:
     result = calendar_config.create_event(event, row)
     result["destination"] = "do:reminder:calendar"
     written = result.get("event") or {}
-    if result.get("status") in ("created", "skipped") and written.get("id"):
+    if WRITER == "store" and result.get("status") in ("created", "skipped") and written.get("id"):
         store.append({"op": "event", "id": reminder["id"], "event_id": written["id"],
                       "link": written.get("link")}, _local_now())
     return result
@@ -228,6 +230,8 @@ def do_reminder_tasks(row: dict) -> dict:
                                           ("time", reminder["time_defaulted"])) if flag]
     task = {"id": created_id, "title": reminder["title"], "due": reminder["start"].isoformat(),
             "list_id": list_id}
+    row["reminder_created"] = {"title": reminder["title"], "start": reminder["start"],
+                               "confidence": reminder["confidence"], "usage": reminder.get("usage")}
     return {"destination": "do:reminder:tasks", "status": status,
             "note": f"{reminder['title']} · due {reminder['start']:%a %d %b %H:%M}"
                     + (f" · default {' and '.join(defaults)}" if defaults else ""),
@@ -497,6 +501,46 @@ def undo_last() -> dict:
     return store.undo_last(_local_now(), calendar_config.delete_event)
 
 
+def do_reminder_journal(row: dict) -> dict:
+    """One diary entry after a write: the utterance, his words, with the ids as ref."""
+    if WRITER != "tasks":
+        return {"destination": "do:reminder:journal", "status": "skipped",
+                "note": f"writer {WRITER} - no diary entry"}
+    winner = row.get("winner") or {}
+    text = (row.get("utterance") or "").strip()
+    routes = row.get("routes") or []
+    if winner.get("class") == "reminder_done":
+        done = next((r for r in routes if r.get("destination") == "do:reminder:tasks-done"
+                     and r.get("status") == "done"), None)
+        if done is None:
+            return {"destination": "do:reminder:journal", "status": "skipped",
+                    "note": "nothing closed - no diary entry"}
+        ref = f"gog-task:{done.get('id')}" if done.get("id") else ""
+        logged = calendar_config.append_journal("note", text, ref, actor="reminder-node")
+        kind = "note"
+    else:
+        task = next((r for r in routes if r.get("destination") == "do:reminder:tasks"
+                     and r.get("status") == "created"), None)
+        if task is None:
+            return {"destination": "do:reminder:journal", "status": "skipped",
+                    "note": "nothing created - no diary entry"}
+        task_info = task.get("task") or {}
+        refs = [f"gog-task:{task_info['id']}"] if task_info.get("id") else []
+        event = next((r for r in routes if r.get("destination") == "do:reminder:calendar"
+                      and r.get("status") in ("created", "skipped")), None)
+        event_id = ((event or {}).get("event") or {}).get("id")
+        if event_id:
+            refs.append(f"gcal:{event_id}")
+        ref = " ".join(refs)
+        logged = calendar_config.append_journal("reminder", text, ref, actor="reminder-node")
+        kind = "reminder"
+    if not logged.get("ok"):
+        return {"destination": "do:reminder:journal", "status": "failed",
+                "note": logged.get("error", "journal failed")}
+    return {"destination": "do:reminder:journal", "status": "logged",
+            "note": logged.get("note"), "ref": ref, "kind": kind}
+
+
 DESTINATIONS = {
     "hint:reminder": _hint("hint:reminder", "a reminder"),
     "hint:reminder_done": _hint("hint:reminder_done", "a finished reminder"),
@@ -505,4 +549,5 @@ DESTINATIONS = {
     "do:reminder:done": do_reminder_done,
     "do:reminder:tasks": do_reminder_tasks,
     "do:reminder:tasks-done": do_reminder_tasks_done,
+    "do:reminder:journal": do_reminder_journal,
 }

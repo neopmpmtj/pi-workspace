@@ -17,7 +17,7 @@ const GATES = {
   inputContainsEmail: { enabled: true, print: true },
   modeSwitch: { enabled: true, print: true, answer: "model" },
   calendarNode: { enabled: true, print: true, mode: "route" },
-  reminderNode: { enabled: true, print: true, mode: "route", writer: "store" },
+  reminderNode: { enabled: true, print: true, mode: "route", writer: "tasks" },
 };
 
 async function fixture(): Promise<string> {
@@ -111,7 +111,7 @@ describe("pi-config", () => {
 
       const keep = await run(root, ["set", "reminderNode.writer", "keep"]);
       assert.equal(keep.code, 1);
-      assert.match(keep.err.join("\n"), /writer must be store, tasks, or off/);
+      assert.match(keep.err.join("\n"), /writer must be tasks or off/);
       assert.equal(await readFile(path.join(root, "config.json"), "utf8"), before);
       assert.equal((await run(root, ["set", "reminderNode.writer", "tasks"])).code, 0);
       assert.equal((await readJson(path.join(root, "config.json"))).reminderNode.writer, "tasks");

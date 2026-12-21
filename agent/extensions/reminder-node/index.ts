@@ -2,12 +2,11 @@
 // `reminder_done`. Shares one classification per message with the calendar hook
 // (src/jev-classify.ts) and never classifies on its own.
 //
-// Band act, writer store:
-//   reminder       -> do:reminder:log (row in reminders.jsonl), do:reminder:calendar (event)
-//   reminder_done  -> do:reminder:done (closes the matching pending reminder)
-// Band act, writer tasks:
-//   reminder       -> do:reminder:tasks (`gog tasks add` on the Reminders list)
-//   reminder_done  -> do:reminder:tasks-done (`gog tasks done` on the matching open task)
+// Band act, writer tasks (the one writer since 2026-12-21):
+//   reminder       -> do:reminder:tasks (`gog tasks add` on the Reminders list),
+//                     do:reminder:calendar (15-min event), do:reminder:journal (diary entry)
+//   reminder_done  -> do:reminder:tasks-done (`gog tasks done` on the matching open task),
+//                     do:reminder:journal (diary note)
 // and the message finishes here with no model turn: printed locally, or sent through the
 // Telegram bridge. A failed Telegram delivery keeps the turn and attaches the hidden block.
 //

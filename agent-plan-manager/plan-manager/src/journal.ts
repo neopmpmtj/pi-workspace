@@ -10,7 +10,8 @@ import path from "node:path";
 import { dbFor } from "./plans.ts";
 import { storeDir } from "./db.ts";
 
-export type EntryKind = "in" | "out" | "note";
+export const ENTRY_KINDS = ["in", "out", "note", "task", "reminder", "event", "plan"] as const;
+export type EntryKind = (typeof ENTRY_KINDS)[number];
 
 export interface Entry {
   line: number;
@@ -19,6 +20,8 @@ export interface Entry {
   text: string;
   session: string;
   actor: string;
+  /** Opaque pointer to what the entry produced: gog-task:<id>, gcal:<id>, plan:<id>. */
+  ref: string;
 }
 
 export class JournalError extends Error {}
@@ -61,8 +64,9 @@ function fileLines(dir: string): number {
   return text === "" ? 0 : text.split("\n").filter((line) => line.trim() !== "").length;
 }
 
-function rowToEntry(row: { line_no: number; at: string; kind: EntryKind; text: string; session_id: string; actor: string }): Entry {
-  return { line: row.line_no, at: row.at, kind: row.kind, text: row.text, session: row.session_id, actor: row.actor };
+function rowToEntry(row: { line_no: number; at: string; kind: EntryKind; text: string; ref: string; session_id: string; actor: string }): Entry {
+  return { line: row.line_no, at: row.at, kind: row.kind, text: row.text, session: row.session_id, actor: row.actor,
+    ref: row.ref ?? "" };
 }
 
 /** Apply entries.jsonl lines the database has not seen yet. Idempotent. */
@@ -76,12 +80,20 @@ export function replayEntries(dir: string = storeDir()): number {
   const applied = (db.prepare("SELECT COALESCE(MAX(line_no), 0) AS n FROM entries").get() as { n: number }).n;
   let count = 0;
   for (let index = applied; index < lines.length; index += 1) {
-    const event = JSON.parse(lines[index]) as { at: string; kind: EntryKind; text: string; session_id: string; actor: string };
-    db.prepare("INSERT OR REPLACE INTO entries (line_no, at, kind, text, session_id, actor) VALUES (?, ?, ?, ?, ?, ?)").run(
+    const event = JSON.parse(lines[index]) as {
+      at: string;
+      kind: EntryKind;
+      text: string;
+      ref?: string;
+      session_id: string;
+      actor: string;
+    };
+    db.prepare("INSERT OR REPLACE INTO entries (line_no, at, kind, text, ref, session_id, actor) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
       index + 1,
       event.at,
       event.kind,
       event.text,
+      event.ref ?? "",
       event.session_id,
       event.actor,
     );
@@ -90,37 +102,38 @@ export function replayEntries(dir: string = storeDir()): number {
   return count;
 }
 
-function insert(dir: string, kind: EntryKind, text: string, meta: { session?: string; actor?: string }): Entry {
+function insert(dir: string, kind: EntryKind, text: string, meta: { session?: string; actor?: string; ref?: string }): Entry {
   replayEntries(dir);
   const who = caller(meta);
   const at = now();
+  const ref = (meta.ref ?? "").trim();
   const line = fileLines(dir) + 1;
-  appendFileSync(
-    entriesPath(dir),
-    `${JSON.stringify({ at, kind, text, session_id: who.session, actor: who.actor })}\n`,
-    "utf8",
-  );
+  const record: Record<string, string> = { at, kind, text, session_id: who.session, actor: who.actor };
+  if (ref) record.ref = ref;
+  appendFileSync(entriesPath(dir), `${JSON.stringify(record)}\n`, "utf8");
   const db = dbFor(dir);
-  db.prepare("INSERT OR REPLACE INTO entries (line_no, at, kind, text, session_id, actor) VALUES (?, ?, ?, ?, ?, ?)").run(
+  db.prepare("INSERT OR REPLACE INTO entries (line_no, at, kind, text, ref, session_id, actor) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
     line,
     at,
     kind,
     text,
+    ref,
     who.session,
     who.actor,
   );
-  return { line, at, kind, text, session: who.session, actor: who.actor };
+  return { line, at, kind, text, session: who.session, actor: who.actor, ref };
 }
 
 export function listEntries(options: { day?: string; since?: string; limit?: number; dir?: string } = {}): Entry[] {
   const dir = options.dir ?? storeDir();
   replayEntries(dir);
   const db = dbFor(dir);
-  const rows = db.prepare("SELECT line_no, at, kind, text, session_id, actor FROM entries ORDER BY at DESC, line_no DESC").all() as {
+  const rows = db.prepare("SELECT line_no, at, kind, text, ref, session_id, actor FROM entries ORDER BY at DESC, line_no DESC").all() as {
     line_no: number;
     at: string;
     kind: EntryKind;
     text: string;
+    ref: string;
     session_id: string;
     actor: string;
   }[];
@@ -140,8 +153,15 @@ export function openShift(dir: string = storeDir()): Entry | null {
   return null;
 }
 
-export function addEntry(kind: EntryKind, text = "", meta: { session?: string; actor?: string } = {}, dir: string = storeDir()): string {
-  if (kind === "note" && text.trim() === "") throw new JournalError("an entry needs some text: /journal add <text>");
+export function addEntry(
+  kind: EntryKind,
+  text = "",
+  meta: { session?: string; actor?: string; ref?: string } = {},
+  dir: string = storeDir(),
+): string {
+  if (kind !== "in" && kind !== "out" && text.trim() === "") {
+    throw new JournalError("an entry needs some text: /journal add <text>");
+  }
   const shift = openShift(dir);
   if (kind === "in" && shift) {
     throw new JournalError(`already clocked in at ${clock(shift.at)} (line ${shift.line}); /journal out first, or /journal add for a note`);
@@ -153,7 +173,24 @@ export function addEntry(kind: EntryKind, text = "", meta: { session?: string; a
     const total = shift ? shiftMinutes(shift, entry) : 0;
     return `Clocked out at ${clock(entry.at)} — shift ${formatMinutes(total)} (in ${clock(shift!.at)}).`;
   }
-  return `Logged ${clock(entry.at)} — ${entry.text}`;
+  if (entry.kind === "note") return `Logged ${clock(entry.at)} — ${entry.text}`;
+  const where = entry.ref ? ` · ${entry.ref}` : "";
+  return `Logged ${entry.kind} at ${clock(entry.at)} — ${entry.text}${where}`;
+}
+
+const MARKS: Record<EntryKind, string> = {
+  in: "→",
+  out: "←",
+  note: "•",
+  task: "[task]",
+  reminder: "[reminder]",
+  event: "[event]",
+  plan: "[plan]",
+};
+
+function lineOf(entry: Entry): string {
+  const body = entry.text || (entry.kind === "in" ? "clocked in" : entry.kind === "out" ? "clocked out" : "");
+  return `${MARKS[entry.kind]} ${body}${entry.ref ? ` (${entry.ref})` : ""}`;
 }
 
 export function shiftMinutes(start: Entry, end: Entry): number {
@@ -197,8 +234,7 @@ export function formatToday(dir: string = storeDir()): string {
   }
   lines.push("", "Entries:");
   for (const entry of entries) {
-    const mark = entry.kind === "note" ? "•" : entry.kind === "in" ? "→" : "←";
-    lines.push(`- ${clock(entry.at)} ${mark} ${entry.text || (entry.kind === "in" ? "clocked in" : "clocked out")}`);
+    lines.push(`- ${clock(entry.at)} ${lineOf(entry)}`);
   }
   return lines.join("\n");
 }
@@ -217,8 +253,7 @@ export function formatEntries(options: { all?: boolean; since?: string; dir?: st
       lines.push(`${date}`);
       current = date;
     }
-    const mark = entry.kind === "note" ? "•" : entry.kind === "in" ? "in " : "out";
-    lines.push(`- ${clock(entry.at)} ${mark} ${entry.text}`);
+    lines.push(`- ${clock(entry.at)} ${lineOf(entry)}`);
   }
   return lines.join("\n");
 }
@@ -246,7 +281,7 @@ export function journalBlock(dir: string = storeDir(), limit = 4): string | null
   }
   if (today.length > 0) {
     const recent = today.slice(-limit);
-    lines.push(`Today (${day(now())}): ${recent.map((entry) => `${clock(entry.at)} ${entry.text || entry.kind}`).join(" · ")}`);
+    lines.push(`Today (${day(now())}): ${recent.map((entry) => `${clock(entry.at)} ${entry.kind === "note" ? "" : `[${entry.kind}] `}${entry.text || entry.kind}`).join(" · ")}`);
   }
   return lines.join("\n");
 }

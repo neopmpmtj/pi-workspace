@@ -157,30 +157,34 @@ A hook in this home classifies every message before the turn and, on a match, ru
 - When the classifier is unsure (band `hint`, or the extractor disagreed), nothing is written
   and a hidden `calendar-node` hint arrives. Ask the user one short question before creating
   anything; do not create the event on your own reading.
+- A created event is mirrored into the diary automatically (kind `event`, ref `gcal:<id>`).
+  Do not add a second journal entry for it.
 
 ## Reminder routing
 
 The same classification also feeds the `reminder` node (`~/.pi/decision-nodes/reminder/`).
-"Remind me to...", "lembra-me de..." become either a `reminders.jsonl` row plus a 15-minute
-calendar event (`writer: store`) or a Google Task on the Reminders list (`writer: tasks`).
+"Remind me to...", "lembra-me de..." become a Google Task on the Reminders list **plus** a
+15-minute Google Calendar event (so a timed reminder actually alerts), and a diary entry
+(kind `reminder`, refs `gog-task:` and `gcal:`).
 No time means 06:00; no date means the next occurrence of a stated time — today if still
 ahead, else tomorrow — or tomorrow 06:00 when no time was stated. "I bought the milk",
-"já paguei a luz" mark the matching pending reminder or task done.
+"já paguei a luz" mark the matching open task done (and mirror the words into the diary).
 
 - It behaves like calendar routing: the hook answers the message itself and the turn is
   swallowed. On a failed Telegram delivery a hidden `reminder-node` block arrives: relay it,
   do not log the reminder again, create its event, or add a Google Task by hand.
-- The writer is `reminderNode.writer` in `~/.pi/config.json`: `store` (jsonl + calendar),
-  `tasks` (`gog tasks add` / `done` on the Reminders list, no jsonl), or `off` (classify
-  only). `off` routes nothing at all: the hook finishes no turn — the message reaches the
-  model as an ordinary turn, with no hidden block and nothing to relay. JEV still classifies.
-  A leftover `writes: false` is `off`. Sample default is `tasks`.
+- The writer is `reminderNode.writer` in `~/.pi/config.json`: `tasks` (Google Tasks list
+  Reminders + 15-min event + diary) or `off` (classify only). `off` routes nothing at all:
+  the hook finishes no turn — the message reaches the model as an ordinary turn, with no
+  hidden block and nothing to relay. JEV still classifies. A leftover `writes: false` is
+  `off`. The old `reminders.jsonl` store and its `/reminders`, `/reminder-done`,
+  `/reminder-undo` commands were retired on 2026-12-21 — do not bring them back.
 - A `reminder-node` hint (unsure, or a "done" with no clear match) means nothing was written.
-  Ask the user, then point to `/reminder-done <id>` (store table) or let them restate it /
-  ask tasks-agent (Google Tasks).
+  Ask the user one short question; if it is a "done" with no clear match, ask which one and
+  let them name it again (that closes it) or ask tasks-agent.
 - Reminders are not inbox items: never add them to `docs/INBOX.md`.
-- Commands: `/reminders [--all]`, `/reminder-done <id>`, `/reminder-undo`, `/calendar-undo`,
-  `/jev-wrong <label>` (files the last message into the classifier's test set).
+- Commands: `/calendar-undo`, `/jev-wrong <label>` (files the last message into the
+  classifier's test set).
 
 ## Money and the Financials Sheet
 
@@ -200,6 +204,32 @@ cd ~/.pi/agent-financials/financials && pi-financials -p "<the user's words>"
 - Only a result with `"verified": true` (or a record id from the tool output) counts as recorded; report
   the record id, the totals, or the refusal.
 
+## Written requests: the diary comes first
+
+(2026-12-21) When Pedro asks to write anything down — a note, a task, a reminder, an
+appointment, a plan — the **diary** comes first: one timestamped journal entry in his words,
+then the derived item points back to it. One deterministic helper does it; no sibling turn:
+
+```bash
+node --experimental-strip-types ~/.pi/agent/scripts/capture.ts note "<his words>"
+... capture.ts task "<what to do>" [--due today|tomorrow|YYYY-MM-DD] [--notes "..."]
+... capture.ts reminder "<what>" --at YYYY-MM-DDTHH:MM     # task + 15-min Calendar event
+... capture.ts event "<title>" --start YYYY-MM-DDTHH:MM [--end ...] [--location ...]
+```
+
+- `note` → diary only. `task` → diary + Google Tasks list **Reminders** (optional due date).
+  `reminder` → diary + task + 15-minute Google Calendar event. `event` → diary + Google
+  Calendar event (free/busy checked). `--dry-run` prints the legs and writes nothing.
+- Plain mapping: "note that…" → `note`; "I want to do X" / "to-do" → `task`; a dated
+  appointment → `event`; "remind me…" is handled by the reminder router before the turn
+  (if a hidden `reminderNode`/`calendarNode` block says it already wrote, relay — do not
+  run capture again).
+- Plans stay in plan-manager (`/plan new`, `/plan append`, …). A day plan is that day's
+  tasks (due today on Reminders) plus its diary entries.
+- Times are Europe/Lisbon; capture resolves "today"/"tomorrow" and offsets itself.
+- Trim state: `docs/NOTES.md` is folded into the diary; OpenClaw's `tasks.db` and daily
+  notes are frozen legacy history (no new items there); the jsonl reminder table is gone.
+
 ## Day snippets: the journal
 
 Pedro sends one-line updates through his day — "arrived at work", "lunch", "leaving",
@@ -209,7 +239,7 @@ plan-manager, which owns the journal beside the plans.
 - Shift boundary → `cd ~/.pi/agent-plan-manager/plan-manager && PI_PLAN_ACTOR=cos pi-plan-manager -p "/journal in \"<his words>\""` (or `out`). "Arrived at work" opens the shift and is the start time he asked to be registered; "leaving" closes it and prints the length. Never invent a start time from memory.
 - Any other snippet → `/journal add "<his words>"`, keeping his wording.
 - A question about the day → `/journal today` (or `open`); both are deterministic and token-free.
-- A snippet is never turned into a plan step unless he says so, and never into a `reminders.jsonl` row.
+- A snippet is never turned into a plan step unless he says so, and never into a Google Task or reminder.
 - If `in` refuses because a shift is already open, report that instead of adding a second one; if a boundary is ambiguous ("I'm at work" when the journal already shows an open shift an hour ago), ask one short line before writing.
 - Runbook: `agent/docs/runbooks/plan-manager-journal.md`.
 
@@ -341,7 +371,7 @@ These were real bugs in this tree. Do not put them back.
 - keep-agent and keep-cli were removed on 2026-11-07 and must not be restored (no home,
   roster row, `control/agents.ts` row, `:8790` unit, or launcher). Only this home loads
   calendar, reminder, JEV, and mode-switch. Other siblings stay tools-only. Turning those
-  hooks on in a sibling double-writes `reminders.jsonl`.
+  hooks on in a sibling would double-write a reminder, its event, and its diary entry.
 - `agent-template-new-agent` is a seed (`publish: false`, dashboard default :8792). It is not
   the COS scaffold (`skills/agent-creator/scripts/scaffold.ts`).
 - Two agent lists: the COS roster (`APPEND_SYSTEM.md`, from `agent.json`) and

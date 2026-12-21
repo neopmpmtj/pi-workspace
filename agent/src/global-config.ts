@@ -80,14 +80,14 @@ export async function readCalendarNode(env: NodeJS.ProcessEnv = process.env): Pr
 }
 
 /** Exclusive reminder writer. off = classify only; the turn reaches the model. */
-export type ReminderWriter = "store" | "tasks" | "off";
+export type ReminderWriter = "tasks" | "off";
 
 /** The reminder-node hook. Same fields and defaults as calendarNode, plus the writer. */
 export interface ReminderNode extends CalendarNode {
   /**
-   * store = reminders.jsonl + calendar event; tasks = gog tasks on the Reminders list;
+   * tasks = gog tasks on the Reminders list (+ 15-min event + diary entry);
    * off = the node routes nothing and the hook leaves the turn to the model.
-   * A missing writer with writes: false is off; any other missing writer is store.
+   * A missing writer with writes: false is off; a missing writer defaults to tasks.
    */
   writer: ReminderWriter;
 }
@@ -95,7 +95,7 @@ export interface ReminderNode extends CalendarNode {
 /**
  * The reminderNode section, or null when the hook stays off.
  * mode defaults to routing; "dry" prints the same trace and executes nothing.
- * writer is store, tasks, or off. A leftover writes: false is off; otherwise store.
+ * writer is tasks or off. A leftover writes: false is off; otherwise tasks.
  */
 export async function readReminderNode(env: NodeJS.ProcessEnv = process.env): Promise<ReminderNode | null> {
   const record = await readEnabledSection("reminderNode", env);
@@ -103,13 +103,14 @@ export async function readReminderNode(env: NodeJS.ProcessEnv = process.env): Pr
   return { print: record.print !== false, route: record.mode !== "dry", writer: reminderWriterOf(record) };
 }
 
-/** store | tasks | off. An unknown writer string is off. A leftover writes: false is off. */
+/** tasks | off. The retired store writer maps to tasks; an unknown string is off. */
 export function reminderWriterOf(record: Record<string, unknown>): ReminderWriter {
   const named = record.writer;
-  if (named === "store" || named === "tasks" || named === "off") return named;
+  if (named === "tasks" || named === "off") return named;
+  if (named === "store") return "tasks";
   if (typeof named === "string" && named.trim() !== "") return "off";
   if (record.writes === false) return "off";
-  return "store";
+  return "tasks";
 }
 
 /** The mode-switch hook: the deterministic layer above the JEV classifier. */

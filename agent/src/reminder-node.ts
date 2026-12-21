@@ -1,8 +1,8 @@
 // Runs the `reminder` decision node from the harness and parses what it prints.
 //
-// The classifier's arbiter owns the judgment and the node owns the destinations and the
-// reminders table (~/.pi/decision-nodes/reminder/reminders.jsonl); this file only starts
-// the node, reads one JSON object, and fails open when anything goes wrong.
+// The classifier's arbiter owns the judgment and the node owns the destinations (Google
+// Tasks list Reminders + 15-min event + diary entry); this file only starts the node,
+// reads one JSON object, and fails open when anything goes wrong.
 import { spawn } from "node:child_process";
 import path from "node:path";
 
@@ -37,16 +37,6 @@ export interface ReminderVerdict {
   model: string | null;
   latencyMs: number | null;
   routes: ReminderRoute[];
-}
-
-/** One row of the reminders table, as `route.py --list --json` prints it. */
-export interface ReminderRow {
-  id: string;
-  title: string | null;
-  due: string | null;
-  status: string;
-  event_id?: string | null;
-  link?: string | null;
 }
 
 export function reminderRouteScript(env: NodeJS.ProcessEnv = process.env): string {
@@ -128,7 +118,7 @@ export interface ReminderRunOptions {
   /** False passes --no-writes. Prefer writer. */
   writes?: boolean;
   /** Exclusive writer passed as --writer. off / writes: false pass --no-writes. */
-  writer?: "store" | "tasks" | "off";
+  writer?: "tasks" | "off";
   classifierJson?: string;
   timeoutMs?: number;
   env?: NodeJS.ProcessEnv;
@@ -169,7 +159,7 @@ export async function runReminderNode(text: string, options: ReminderRunOptions 
   const args = ["--text", text, "--json"];
   if (options.dryRun) args.push("--dry-run");
   if (options.writer === "off" || options.writes === false) args.push("--no-writes");
-  else if (options.writer === "store" || options.writer === "tasks") args.push("--writer", options.writer);
+  else if (options.writer === "tasks") args.push("--writer", options.writer);
   if (options.classifierJson) args.push("--classifier-json", options.classifierJson);
   const run = await runScript(args, options);
   if (run.failure) return noReminderVerdict(run.failure);
@@ -178,18 +168,6 @@ export async function runReminderNode(text: string, options: ReminderRunOptions 
     return parseReminderOutput(run.out);
   } catch (error) {
     return noReminderVerdict(`route.py output unreadable: ${(error as Error).message}`);
-  }
-}
-
-/** Run a table subcommand (--list, --done, --undo) and return its JSON. */
-export async function runReminderCommand(args: string[], options: ReminderRunOptions = {}):
-  Promise<{ ok: true; value: unknown } | { ok: false; error: string }> {
-  const run = await runScript([...args, "--json"], options);
-  if (run.failure) return { ok: false, error: run.failure };
-  try {
-    return { ok: true, value: JSON.parse(run.out.trim()) as unknown };
-  } catch {
-    return { ok: false, error: (run.err || run.out || `route.py exited ${run.code}`).trim().slice(-300) };
   }
 }
 
@@ -277,23 +255,12 @@ export function reminderHintBlock(verdict: ReminderVerdict): string {
   const why = verdict.routes.find((r) => r.status === "hint" || r.status === "downgraded" || r.status === "no-match");
   const lines = ["reminderNode - unsure, nothing was written", `reason: ${why?.note ?? "low confidence"}`];
   if (why?.destination === "do:reminder:done" || why?.destination === "do:reminder:tasks-done" || why?.destination === "hint:reminder_done") {
-    lines.push("This message may say a reminder is done. Do not edit the reminders table or Google Tasks yourself.",
-      "If it is a store reminder, ask which one, then tell the user to run /reminder-done <id>.",
-      "If it is a Google Task, ask which one, then tell the user to name it again or ask tasks-agent.");
+    lines.push("This message may say a reminder is done. Do not edit Google Tasks yourself.",
+      "Ask which one, then let the user name it again (closing it) or ask tasks-agent.");
     for (const p of why.pending ?? []) lines.push(`  pending ${p.id}: ${p.title} (due ${formatDue(p.due)})`);
   } else {
     lines.push("This message may ask for a reminder. Do not create one yourself, and do not add it to docs/INBOX.md.",
       "If it is a reminder request, ask the user to confirm it in one line; otherwise answer normally.");
-  }
-  return lines.join("\n");
-}
-
-/** The /reminders table. */
-export function formatReminderTable(rows: ReminderRow[]): string {
-  if (!rows.length) return "no reminders";
-  const lines = [`${"id".padEnd(16)} ${"status".padEnd(8)} ${"due".padEnd(17)} title`];
-  for (const row of rows) {
-    lines.push(`${row.id.padEnd(16)} ${row.status.padEnd(8)} ${formatDue(row.due).padEnd(17)} ${row.title ?? ""}`);
   }
   return lines.join("\n");
 }

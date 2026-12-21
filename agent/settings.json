@@ -37,7 +37,6 @@
     "+extensions/archive/index.ts",
     "+extensions/calendar-node/index.ts",
     "+extensions/reminder-node/index.ts",
-    "+extensions/reminder-commands/index.ts",
     "+extensions/jev-feedback/index.ts",
     "+extensions/input-contains-email/index.ts",
     "+extensions/input-contains-path/index.ts",

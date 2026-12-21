@@ -55,9 +55,9 @@ describe("readReminderNode", () => {
     const file = path.join(root, "grouped", "config.json");
     assert.equal(await readReminderNode(env), null);
     await writeFile(file, JSON.stringify({ reminderNode: { enabled: true } }), "utf8");
-    assert.deepEqual(await readReminderNode(env), { print: true, route: true, writer: "store" });
+    assert.deepEqual(await readReminderNode(env), { print: true, route: true, writer: "tasks" });
     await writeFile(file, JSON.stringify({ reminderNode: { enabled: true, print: false, mode: "dry" } }), "utf8");
-    assert.deepEqual(await readReminderNode(env), { print: false, route: false, writer: "store" });
+    assert.deepEqual(await readReminderNode(env), { print: false, route: false, writer: "tasks" });
     await rm(root, { recursive: true, force: true });
   });
 });

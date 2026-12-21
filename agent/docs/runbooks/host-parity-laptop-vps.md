@@ -163,7 +163,7 @@ same file (or edits it before pulling) → B's auto-sync push rebases and fails.
 | --- | --- | --- | --- |
 | `agent/settings.json` | pi itself: theme, `lastChangelogVersion`, `packages`, `extensions`, model defaults | **highest** — touched by both hosts' auto-sync commits (`cc5dfdb`, `f56e958`) | keep tracked (it is shared config) but never hand-edit on both; accept rare conflict |
 | `agent/trust.json` | pi on project-trust decisions | high (`fe7df21`) | per-host → ignore, or keep and resolve |
-| `decision-nodes/reminder/reminders.jsonl` | reminder node, one appended line per reminder on whichever host heard it | high (`bcf0b40`, `8e55df5`; 9 commits of history) | both appends land at EOF → textual conflict; decide whether reminders are shared (keep) or per-host (ignore) |
+| `decision-nodes/reminder/reminders.jsonl` | retired 2026-12-21 — the jsonl table and its commands were removed; Google Tasks is the one reminder list | — | nothing left to sync |
 | `agent/npm/package.json`, `agent/npm/package-lock.json`, `agent/package-lock.json` | `npm install`, `pi update --extensions` | medium — spec is pinned now, but npm rewrites lock metadata | keep tracked; reinstall both hosts after any change |
 | `agent-web-master/web-master/settings.json` + `trust.json` + `default-web-master-model.json` | web-master runs, model switch | medium (`8b71cb2`) | per-host state |
 | `agent-tasks-agent/tasks-agent/settings.json` + `trust.json` | tasks-agent runs | medium | per-host state |
@@ -235,11 +235,10 @@ only `v24.21.0` carries pi. `~/.npmrc` `prefix-warning=false` was removed (cosme
 
 ## Reminders: current reality (checked 2026-11-19)
 
-The reminder node is **disabled on the laptop** (`reminderNode.enabled: false`, writer
-`store`) and enabled on the VPS with writer **`tasks`** (Google Tasks). So the only host
-that routes reminders writes to Google, not to `reminders.jsonl`; the 34-line
-`reminders.jsonl` on both hosts is legacy data. No divergence happens today. If routing is
-ever enabled on the laptop, set `writer: tasks` there too so both hosts share one store.
+The reminder node is enabled on the VPS with writer **`tasks`** (Google Tasks). The jsonl
+`reminders.jsonl` table was retired and removed on 2026-12-21 (Google Tasks list Reminders
+is the one table), so there is nothing per-host left to diverge. If routing is enabled on
+the laptop, use `writer: tasks` there too.
 
 ### Testing the alert
 
@@ -253,9 +252,8 @@ next clean run logged `ok (… source=live via laptop)` and sent nothing.
 1. `agent/settings.json` is still **tracked** and pi rewrites it (theme, model
    defaults, `packages`, `lastChangelogVersion`). It is the next file that will
    conflict; treat it as shared config and never hand-edit it on both hosts.
-2. `decision-nodes/reminder/reminders.jsonl` is still **tracked** and is appended on
-   whichever host hears the reminder. Two appends at EOF = conflict, and a merged
-   file means each host sees the other's reminders. Undecided on purpose.
+2. `decision-nodes/reminder/reminders.jsonl` was retired and removed on 2026-12-21; it is
+   no longer tracked or appended, so the old conflict risk is gone.
 3. Sibling `settings.json` files and `agent-web-master/web-master/default-web-master-model.json`
    are still tracked → same drift as `trust.json` before it was ignored.
 4. `pi update` (self) is invisible to git: it bumps the global install on one host
@@ -279,10 +277,8 @@ next clean run logged `ok (… source=live via laptop)` and sent nothing.
 
 ## Decisions taken 2026-11-19
 
-1. **Reminders are per host.** `decision-nodes/reminder/reminders.jsonl` is untracked
-   and ignored; each host keeps its own file on disk, so a reminder made on the VPS
-   stays on the VPS. No code change was needed — the path is unchanged, only its
-   tracking. Side effect: the file must be backed up across any pull that deletes it.
+1. **Reminders are per host.** (`decision-nodes/reminder/reminders.jsonl` was retired and
+   removed 2026-12-21; reminders now live in Google Tasks and the diary, shared across hosts.)
 2. **Sibling settings are per host.** `settings.json` in the web-master, tasks-agent,
    sm-google-workspace, image-describer and template-agent homes, plus
    `default-web-master-model.json`, are untracked and ignored. Configure a sibling on

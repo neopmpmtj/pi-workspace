@@ -76,3 +76,40 @@ test("the prompt block reports the open shift", () => {
     done(dir);
   }
 });
+
+test("a typed entry keeps its kind and ref through the file and the database", () => {
+  const dir = store();
+  try {
+    addEntry("task", "pay the rent", { ref: "gog-task:abc", actor: "cos" }, dir);
+    const first = listEntries({ dir })[0];
+    assert.equal(first.kind, "task");
+    assert.equal(first.ref, "gog-task:abc");
+    closeStore(dir);
+    rmSync(path.join(dir, "plans.sqlite"), { recursive: true, force: true });
+    const rebuilt = listEntries({ dir })[0];
+    assert.equal(rebuilt.kind, "task");
+    assert.equal(rebuilt.ref, "gog-task:abc");
+    const text = formatToday(dir);
+    assert.match(text, /\[task\] pay the rent \(gog-task:abc\)/);
+  } finally {
+    done(dir);
+  }
+});
+
+test("/journal add takes --kind and --ref; an unknown kind is refused", () => {
+  const dir = store();
+  try {
+    assert.match(
+      runJournalCommand(["add", "dentist", "--kind", "event", "--ref", "gcal:123"], dir, { actor: "cos" }),
+      /Logged event/,
+    );
+    const entry = listEntries({ dir })[0];
+    assert.equal(entry.kind, "event");
+    assert.equal(entry.text, "dentist");
+    assert.equal(entry.ref, "gcal:123");
+    assert.throws(() => runJournalCommand(["add", "x", "--kind", "nope"], dir), JournalError);
+    assert.throws(() => runJournalCommand(["add", "--kind", "task"], dir), JournalError);
+  } finally {
+    done(dir);
+  }
+});
