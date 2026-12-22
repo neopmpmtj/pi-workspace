@@ -47,6 +47,7 @@ protected from `/archive` — see "Protecting or archiving a doc" at the bottom.
 | [artifacts-registry.md](artifacts-registry.md) | `~/.pi/artifacts`: one tree for every produced file, `/save-artifact` + `/artifacts`, per-agent and root SQLite indexes, what the indexes answer |
 | [wakeword-live-listener.md](wakeword-live-listener.md) | live "Hey Pamela" detection in the TUI: the listener, `wakewordctl` on/off/restart/status/test, the threshold knobs |
 | [file-dedupe-plan.md](file-dedupe-plan.md) | **active task brief** — content-based duplicate cleaner for the 1 TB USB drive and the two NTFS data disks; plan, decisions, measured disk facts |
+| [ssh-host-key-changed.md](ssh-host-key-changed.md) | fix `REMOTE HOST IDENTIFICATION HAS CHANGED`: verify the new fingerprint, `ssh-keygen -R <host>`, reconnect and accept |
 
 ## Subfolders
 

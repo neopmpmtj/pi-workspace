@@ -54,6 +54,7 @@ pi-service/*
 .pi/agent/docs/runbooks/*
 .pi/agent/docs/*.md
 .pi/docs/*.md
+.pi/docs/Setup-pi-node-on-VPS/*
 .pi/agent/AGENTS.md
 .pi/agent/APPEND_SYSTEM.md
 .pi/agent/agent.json

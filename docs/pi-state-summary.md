@@ -222,5 +222,6 @@ Operator detail: `agent/docs/CHEATSHEET.md`. Replica / Telegram / VPS: `docs/run
 | `speech-to-text-keyboard-shortcut-fix/` | STT |
 | `text-to-speech-app-setup/` | TTS |
 | `yt-download-user-manual.md` | yt-download |
+| `Setup-pi-node-on-VPS/` | VPS node setup notes (removing old SSH host keys) |
 
 Older notes under `docs/` (token-tracker `:3000`, `pi-subagent`, `chat_meter`) describe previous layouts. Do not treat them as this tree.
