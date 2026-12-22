@@ -1,6 +1,6 @@
 # Pi State Summary
 
-> *Last updated: 2026-12-20*
+> *Last updated: 2026-12-22*
 > *Living document — this git tree (`~/.pi` → `neopmpmtj/pi-workspace`), not history.*
 
 ---
@@ -217,6 +217,7 @@ Operator detail: `agent/docs/CHEATSHEET.md`. Replica / Telegram / VPS: `docs/run
 | `explore-discover/` | Extension discovery (auto-load, `+` / `-`) |
 | `pi-state-of-jev.md` | JEV classifiers |
 | `gog-workspace-portable-install/` | gog CLI install |
+| `Setup-pi-node-on-VPS/` | fresh Ubuntu VPS: nvm Node, then Pi |
 | `backup-laptop-tool-setup/` | Laptop backup |
 | `cron-job-system-setup/` | Cron engine |
 | `speech-to-text-keyboard-shortcut-fix/` | STT |
