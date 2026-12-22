@@ -217,12 +217,11 @@ Operator detail: `agent/docs/CHEATSHEET.md`. Replica / Telegram / VPS: `docs/run
 | `explore-discover/` | Extension discovery (auto-load, `+` / `-`) |
 | `pi-state-of-jev.md` | JEV classifiers |
 | `gog-workspace-portable-install/` | gog CLI install |
-| `Setup-pi-node-on-VPS/` | fresh Ubuntu VPS: nvm Node, then Pi |
+| `Setup-pi-node-on-VPS/` | fresh Ubuntu VPS: nvm Node, then Pi; also removing old SSH host keys |
 | `backup-laptop-tool-setup/` | Laptop backup |
 | `cron-job-system-setup/` | Cron engine |
 | `speech-to-text-keyboard-shortcut-fix/` | STT |
 | `text-to-speech-app-setup/` | TTS |
 | `yt-download-user-manual.md` | yt-download |
-| `Setup-pi-node-on-VPS/` | VPS node setup notes (removing old SSH host keys) |
 
 Older notes under `docs/` (token-tracker `:3000`, `pi-subagent`, `chat_meter`) describe previous layouts. Do not treat them as this tree.
