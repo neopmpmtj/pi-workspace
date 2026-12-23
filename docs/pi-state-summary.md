@@ -217,7 +217,7 @@ Operator detail: `agent/docs/CHEATSHEET.md`. Replica / Telegram / VPS: `docs/run
 | `explore-discover/` | Extension discovery (auto-load, `+` / `-`) |
 | `pi-state-of-jev.md` | JEV classifiers |
 | `gog-workspace-portable-install/` | gog CLI install |
-| `Setup-pi-node-on-VPS/` | fresh Ubuntu VPS: nvm Node, then Pi; also removing old SSH host keys |
+| `Setup-pi-node-on-VPS/` | fresh Ubuntu VPS: user, firewall (22/80/443), nvm Node, Pi, `.env` wrapper; also removing old SSH host keys |
 | `backup-laptop-tool-setup/` | Laptop backup |
 | `cron-job-system-setup/` | Cron engine |
 | `speech-to-text-keyboard-shortcut-fix/` | STT |
