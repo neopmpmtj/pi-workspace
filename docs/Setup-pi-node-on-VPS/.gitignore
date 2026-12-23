@@ -1,0 +1,41 @@
+.npm/
+.pi/agent/install/
+
+
+# Cursor / editor internals
+.cursor/
+.cursor-server/
+
+# Caches
+.cache/
+
+# Shell history and session leftovers
+.bash_history
+.python_history
+.node_repl_history
+.lesshst
+.wget-hsts
+.sudo_as_admin_successful
+
+# Secrets and credentials
+.env
+.env.*
+*.pem
+*.key
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+.ssh/
+.gnupg/
+.aws/
+.docker/config.json
+credentials.json
+**/credentials.json
+
+# Editor swap / backup files
+*~
+*.swp
+*.swo
+.DS_Store
+.update-offset

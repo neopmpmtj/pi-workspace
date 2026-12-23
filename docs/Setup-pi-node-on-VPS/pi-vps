@@ -1,0 +1,8 @@
+#!/bin/bash
+set -a
+ENV_FILE="$HOME/.pi/agent/.env"
+[ -f "$ENV_FILE" ] && . "$ENV_FILE"
+set +a
+
+export PATH="$HOME/.nvm/versions/node/v24.24.0/bin:$PATH"
+exec "$HOME/.pi/agent/bin/pi" "$@"
