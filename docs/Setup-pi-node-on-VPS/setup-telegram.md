@@ -6,7 +6,8 @@ Telegram needs no inbound firewall port. The VPS only needs outbound HTTPS.
 
 ## 0. Preconditions
 
-- Pi already answers in SSH
+- SSH works: you can log in as `pmpmt` (`setup-ssh.md`)
+- Pi already answers in that SSH session
 - `~/.local/bin/pi-vps` loads `~/.pi/agent/.env` and starts the managed launcher (`setup-pi-env.md`)
 - Provider key already works
 - You are logged in as `pmpmt`
@@ -197,6 +198,7 @@ Expect the unit `active`, and the Pi status line to show Telegram connected. The
 
 ## Related docs
 
+- `setup-ssh.md` — SSH on a fresh VPS
 - `setup-pi-node-on-vps.md` — Node and Pi install
 - `setup-pi-env.md` — `.env` wrapper
 - `setup-firewall.md` — UFW

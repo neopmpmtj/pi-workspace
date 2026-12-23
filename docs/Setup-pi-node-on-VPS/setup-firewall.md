@@ -115,5 +115,6 @@ HTTP and HTTPS only answer after a web server is installed and listening. The fi
 
 Do this on the fresh VPS after SSH works, and before installing Node and Pi. Related docs in this folder:
 
+- `setup-ssh.md` — SSH on a fresh VPS
 - `add-user.md` — create the login user
 - `setup-pi-node-on-vps.md` — install Node and Pi
