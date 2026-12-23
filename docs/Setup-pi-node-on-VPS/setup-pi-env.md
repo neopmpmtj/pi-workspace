@@ -68,3 +68,4 @@ The wrapper always `exec`s `~/.pi/agent/bin/pi`, so it still reaches the new man
 
 - `setup-pi-node-on-vps.md` — Node and Pi install
 - `setup-firewall.md` — UFW
+- `setup-telegram.md` — Telegram bot, `telegram.json`, user service
